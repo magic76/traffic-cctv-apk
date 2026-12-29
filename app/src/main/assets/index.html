@@ -120,6 +120,10 @@
     #snapshotSheet {
       transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), height 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
     }
+    .strip-card-active {
+      border-color: #60a5fa !important;
+      box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.65);
+    }
   </style>
 </head>
 <body>
@@ -249,10 +253,10 @@
         <span>無上限・畫面才載入</span>
       </div>
       <div class="flex items-center gap-1.5">
-        <button id="layoutToggleBtn" type="button" title="切換顯示模式（6格 / 2欄 / 1欄）"
+        <button id="layoutToggleBtn" type="button" title="切換顯示模式（橫條 / 6格 / 2欄 / 1欄）"
           class="px-2 py-1 rounded-lg bg-slate-900/80 border border-white/15 text-slate-200 hover:bg-white/10 inline-flex items-center gap-1 text-[11px] transition">
-          <i data-lucide="layout-grid" class="w-3 h-3"></i>
-          <span id="layoutToggleLabel">6格</span>
+          <i data-lucide="gallery-horizontal" class="w-3 h-3"></i>
+          <span id="layoutToggleLabel">橫條</span>
         </button>
         <button id="reverseOrderBtn" type="button" title="反轉排序順序"
           class="px-2 py-1 rounded-lg bg-slate-900/80 border border-white/15 text-slate-200 hover:bg-white/10 inline-flex items-center gap-1 text-[11px] transition">
@@ -278,6 +282,7 @@
         <option value="ALL">全部路段</option>
       </select>
     </div>
+    <div id="lassoRoadBar" class="hidden px-3.5 py-1.5 border-b border-white/10 flex items-center gap-1.5 overflow-x-auto scrollbar-none shrink-0 bg-indigo-950/35"></div>
     <div id="directionFilterBar" class="px-3.5 py-2 border-b border-white/10 flex items-center gap-1.5 overflow-x-auto scrollbar-none shrink-0 bg-slate-950/20"></div>
 
     <!-- Sampling notice -->
@@ -468,6 +473,11 @@
       return `https://appassets.local/__proxy?url=${encodeURIComponent(url)}`;
     }
 
+    function snapUrl(url) {
+      if (!IS_APK || !url) return url;
+      return `https://appassets.local/__snap?url=${encodeURIComponent(url)}`;
+    }
+
     function isHlsUrl(url) {
       return typeof url === 'string' && url.split('?')[0].toLowerCase().endsWith('.m3u8');
     }
@@ -521,9 +531,13 @@
     let activeRoad = 'ALL';
     let activeSection = 'ALL';
     let activeDirection = 'ALL';
+    let lassoRoadFilter = 'ALL';
+    let rawPolygonHits = [];
     let reverseOrder = false;
-    // 'six' (2x3 compact, default), 'two' (2-col normal), 'one' (1-col full)
-    let layoutMode = 'six';
+    // 'strip' (horizontal timeline synced with map, default), 'six' (2x3 compact), 'two' (2-col), 'one' (1-col)
+    let layoutMode = 'strip';
+    let activeCardCamId = null;
+    let stripScrollTimer = null;
     let drawMode = false;
     let isDrawing = false;
     let screenPoints = [];
@@ -547,6 +561,8 @@
     }).addTo(map);
 
     const markersLayer = L.layerGroup().addTo(map);
+    const routeLineLayer = L.layerGroup().addTo(map);
+    const activeMarkerLayer = L.layerGroup().addTo(map);
     const polygonLayer = L.layerGroup().addTo(map);
     const cmsLayer = L.layerGroup().addTo(map);
     const userLocLayer = L.layerGroup().addTo(map);
@@ -588,8 +604,14 @@
         reopenSheetBtn.classList.remove('flex');
         fabGroup.style.right = '12px';
         if (mobileSheetExpanded) {
-          snapshotSheet.style.height = '78dvh';
-          fabGroup.style.bottom = 'calc(78dvh + 14px)';
+          if (layoutMode === 'strip') {
+            // Leave ~65-70% of screen as interactive map for Scheme 1
+            snapshotSheet.style.height = '268px';
+            fabGroup.style.bottom = '282px';
+          } else {
+            snapshotSheet.style.height = '78dvh';
+            fabGroup.style.bottom = 'calc(78dvh + 14px)';
+          }
           chevron.style.transform = 'rotate(180deg)';
         } else {
           snapshotSheet.style.height = '66px';
@@ -893,6 +915,57 @@
       }
     }
 
+    function renderLassoRoadBar() {
+      const bar = document.getElementById('lassoRoadBar');
+      if (!bar) return;
+      const hasPoly = !!(currentPolygonLatLngs && currentPolygonLatLngs.length >= 3);
+      if (!hasPoly || rawPolygonHits.length === 0) {
+        bar.classList.add('hidden');
+        return;
+      }
+
+      const counts = {};
+      rawPolygonHits.forEach(c => { counts[c.road] = (counts[c.road] || 0) + 1; });
+      const roads = Object.keys(counts).sort((a, b) => counts[b] - counts[a]);
+      if (roads.length <= 1) {
+        bar.classList.add('hidden');
+        return;
+      }
+
+      bar.innerHTML = '';
+      const label = document.createElement('span');
+      label.className = 'text-[10px] text-indigo-200/90 whitespace-nowrap shrink-0 mr-0.5';
+      label.textContent = '圈內道路';
+      bar.appendChild(label);
+
+      const makeBtn = (key, text) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        const isActive = lassoRoadFilter === key;
+        btn.className = `px-2 py-0.5 rounded-full text-[11px] font-medium whitespace-nowrap shrink-0 transition border ${
+          isActive
+            ? 'bg-indigo-500 border-indigo-300 text-white'
+            : 'bg-slate-900/80 border-white/12 text-slate-200 hover:bg-slate-800'
+        }`;
+        btn.textContent = text;
+        btn.addEventListener('click', () => {
+          lassoRoadFilter = key;
+          polygonHits = key === 'ALL'
+            ? rawPolygonHits
+            : rawPolygonHits.filter(c => c.road === key);
+          activeDirection = 'ALL';
+          activeCardCamId = null;
+          renderLassoRoadBar();
+          updateFilteredSelection(false);
+        });
+        return btn;
+      };
+
+      roads.forEach(r => bar.appendChild(makeBtn(r, `${r} ${counts[r]}`)));
+      bar.appendChild(makeBtn('ALL', `全部 ${rawPolygonHits.length}`));
+      bar.classList.remove('hidden');
+    }
+
     function applySelectionFromPolygon(polyLatLngs, showFeedback = true) {
       currentPolygonLatLngs = polyLatLngs;
       polygonLayer.clearLayers();
@@ -909,10 +982,31 @@
       }
 
       const pool = getFilteredPool();
-      polygonHits = hasPoly ? pool.filter(c => pointInPolygon(c.lat, c.lng, polyLatLngs)) : pool;
+      rawPolygonHits = hasPoly ? pool.filter(c => pointInPolygon(c.lat, c.lng, polyLatLngs)) : pool;
 
-      document.getElementById('openSaveBtn').disabled = !(hasPoly && polygonHits.length > 0);
+      let lockedRoadMsg = '';
+      if (hasPoly && rawPolygonHits.length > 0) {
+        const counts = {};
+        rawPolygonHits.forEach(c => { counts[c.road] = (counts[c.road] || 0) + 1; });
+        const roads = Object.keys(counts).sort((a, b) => counts[b] - counts[a]);
+        if (roads.length > 1) {
+          // Auto-lock onto the road with the MOST cameras inside the lasso so the timeline stays clean!
+          lassoRoadFilter = roads[0];
+          polygonHits = rawPolygonHits.filter(c => c.road === lassoRoadFilter);
+          lockedRoadMsg = `已鎖定「${lassoRoadFilter}」（${polygonHits.length} 支），可切換其他圈內道路`;
+        } else {
+          lassoRoadFilter = 'ALL';
+          polygonHits = rawPolygonHits;
+        }
+      } else {
+        lassoRoadFilter = 'ALL';
+        polygonHits = rawPolygonHits;
+      }
+
+      activeCardCamId = null;
+      document.getElementById('openSaveBtn').disabled = !(hasPoly && rawPolygonHits.length > 0);
       document.getElementById('clearSelectionBtn').classList.toggle('hidden', !hasPoly);
+      renderLassoRoadBar();
       updateFilteredSelection(false);
 
       if (hasPoly && showFeedback) {
@@ -921,8 +1015,10 @@
           else mobileSheetExpanded = true;
           applySheetLayout();
         }
-        if (polygonHits.length === 0) {
+        if (rawPolygonHits.length === 0) {
           showToast('圈選範圍內沒有攝影機，試著畫大一點');
+        } else if (lockedRoadMsg) {
+          showToast(lockedRoadMsg);
         } else {
           showToast(`已抓出圈內全部 ${selectedCameras.length} 支（滑到畫面才載入）`);
         }
@@ -992,8 +1088,95 @@
       });
     }
 
+    function renderRouteLine() {
+      routeLineLayer.clearLayers();
+      const isSpecificRoad = activeRoad !== 'ALL' && activeRoad !== 'SRC_NFB' && activeRoad !== 'SRC_THB';
+      const hasPoly = !!(currentPolygonLatLngs && currentPolygonLatLngs.length >= 3);
+      // Only draw route polyline when a specific road or lasso selection is active (avoids cross-country jump lines)
+      if (!isSpecificRoad && !hasPoly) return;
+      if (selectedCameras.length < 2) return;
+
+      // Group by road so multi-road lassos don't draw misleading jump lines between different highways
+      const byRoad = new Map();
+      selectedCameras.forEach(c => {
+        if (!byRoad.has(c.road)) byRoad.set(c.road, []);
+        byRoad.get(c.road).push(c);
+      });
+
+      byRoad.forEach((cams) => {
+        if (cams.length < 2) return;
+        let pts = cams;
+        if (pts.length > 140) {
+          const sampled = [];
+          const step = (pts.length - 1) / 139;
+          for (let i = 0; i < 140; i++) sampled.push(pts[Math.round(i * step)]);
+          pts = sampled;
+        }
+        const color = dirColorHex(activeDirection !== 'ALL' ? activeDirection : cams[0].direction, true);
+        L.polyline(pts.map(c => [c.lat, c.lng]), {
+          color,
+          weight: 5,
+          opacity: 0.72,
+          lineJoin: 'round',
+          lineCap: 'round'
+        }).addTo(routeLineLayer);
+      });
+    }
+
+    function setActiveCameraOnMap(cam, shouldPan) {
+      activeMarkerLayer.clearLayers();
+      activeCardCamId = cam ? cam.id : null;
+      document.querySelectorAll('#snapshotGrid .cam-card').forEach(el => {
+        el.classList.toggle('strip-card-active', !!(cam && el.dataset.camId === cam.id));
+      });
+      if (!cam) return;
+
+      L.circleMarker([cam.lat, cam.lng], {
+        radius: 13,
+        color: '#ffffff',
+        weight: 2.5,
+        fillColor: '#2563eb',
+        fillOpacity: 0.35,
+        interactive: false
+      }).addTo(activeMarkerLayer);
+      L.circleMarker([cam.lat, cam.lng], {
+        radius: 7,
+        color: '#ffffff',
+        weight: 2.5,
+        fillColor: '#38bdf8',
+        fillOpacity: 1,
+        interactive: false
+      }).addTo(activeMarkerLayer);
+
+      if (shouldPan) {
+        const b = map.getBounds();
+        // Gently shift map so the active dot sits clearly above the bottom strip
+        if (!b.pad(-0.15).contains([cam.lat, cam.lng])) {
+          map.panTo([cam.lat, cam.lng], { animate: true, duration: 0.35 });
+        }
+      }
+    }
+
+    function scrollStripToCamera(camId) {
+      if (layoutMode !== 'strip') return;
+      const grid = document.getElementById('snapshotGrid');
+      if (!grid) return;
+      const idx = selectedCameras.findIndex(c => c.id === camId);
+      if (idx === -1) return;
+      // Ensure the target card is rendered (if past current infinite-scroll batch)
+      while (renderedCount <= idx && window.__appendStripBatch) {
+        window.__appendStripBatch();
+      }
+      const card = grid.querySelector(`.cam-card[data-cam-id="${CSS.escape(camId)}"]`);
+      if (card) {
+        card.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+      }
+      setActiveCameraOnMap(selectedCameras[idx], false);
+    }
+
     function renderMarkers() {
       markersLayer.clearLayers();
+      renderRouteLine();
       const selectedIds = new Set(selectedCameras.map(c => c.id));
       const pool = getFilteredPool();
       const bounds = map.getBounds().pad(0.25);
@@ -1025,6 +1208,14 @@
 
         // Lazy popup creation on click avoids allocating hundreds of DOM/HTML strings on every pan
         marker.on('click', () => {
+          setActiveCameraOnMap(cam, false);
+          if (layoutMode === 'strip' && selectedIds.has(cam.id)) {
+            if (!isDesktop() && !mobileSheetExpanded) {
+              mobileSheetExpanded = true;
+              applySheetLayout();
+            }
+            scrollStripToCamera(cam.id);
+          }
           marker.unbindPopup();
           marker.bindPopup(`
             <div class="text-xs space-y-1 min-w-[160px]">
@@ -1051,18 +1242,27 @@
     const BLANK_IMG = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 
     function buildCardHtml(cam, idx) {
-      const cardUrl = cam.imageUrl || cam.url;
-      const hls = isHlsUrl(cardUrl);
-      const isStaticSnap = !!cam.imageUrl;
+      const rawCardUrl = cam.imageUrl || cam.url;
+      const hls = isHlsUrl(rawCardUrl);
       const normDir = normalizeDir(cam.direction);
       const badgeCls = dirBadgeClass(normDir);
+      const isStrip = layoutMode === 'strip';
       const isSix = layoutMode === 'six';
-      // Keep <img> visible (no opacity-0 waiting for onload!) so infinite MJPEG streams show the very first frame immediately
+      const isCompact = isSix || isStrip;
+      // For APK card thumbnails, fetch finite single JPEG frames via /__snap for MJPEG streams
+      // so sockets close immediately and NEVER trigger Chromium's 6-socket-per-host blackout!
+      // Tapping a card still opens the full live MJPEG/HLS stream in the zoom modal.
+      const cardLoadUrl = (!hls && IS_APK && !cam.imageUrl)
+        ? snapUrl(withCacheBust(rawCardUrl))
+        : withCacheBust(rawCardUrl);
+      const fallbackRaw = cam.imageUrl && cam.url !== cam.imageUrl ? withCacheBust(cam.url) : '';
       const mediaHtml = hls
-        ? `<video muted autoplay playsinline data-hls-url="${escapeHtml(cardUrl)}" data-card-key="${escapeHtml(cam.id)}" class="relative z-[1]"></video>`
-        : `<img decoding="async" data-src="${escapeHtml(withCacheBust(cardUrl))}" data-raw-url="${escapeHtml(withCacheBust(cardUrl))}" data-fallback-url="${escapeHtml(cam.imageUrl && cam.url !== cam.imageUrl ? withCacheBust(cam.url) : '')}" data-is-snapshot="${isStaticSnap ? '1' : '0'}" referrerpolicy="no-referrer" alt="${escapeHtml(cam.road + ' ' + cam.name)}" class="relative z-[1] bg-transparent" />`;
+        ? `<video muted autoplay playsinline data-hls-url="${escapeHtml(rawCardUrl)}" data-card-key="${escapeHtml(cam.id)}" class="relative z-[1]"></video>`
+        : `<img decoding="async" data-src="${escapeHtml(cardLoadUrl)}" data-raw-url="${escapeHtml(withCacheBust(rawCardUrl))}" data-fallback-url="${escapeHtml(fallbackRaw)}" data-is-snapshot="1" referrerpolicy="no-referrer" alt="${escapeHtml(cam.road + ' ' + cam.name)}" class="relative z-[1] bg-transparent" />`;
+      const cardSizeCls = isStrip ? 'w-[196px] shrink-0 snap-center' : '';
+      const activeCls = (isStrip && activeCardCamId === cam.id) ? 'strip-card-active' : '';
       return `
-        <article class="cam-card rounded-xl bg-slate-950/85 border border-white/10 overflow-hidden flex flex-col" data-lazy-card="1" data-cam-id="${escapeHtml(cam.id)}">
+        <article class="cam-card ${cardSizeCls} ${activeCls} rounded-xl bg-slate-950/90 border border-white/12 overflow-hidden flex flex-col" data-lazy-card="1" data-cam-id="${escapeHtml(cam.id)}">
           <button type="button" data-card-id="${escapeHtml(cam.id)}" class="relative block w-full text-left bg-slate-900 overflow-hidden">
             <div class="cam-placeholder absolute inset-0 z-0 bg-slate-900 flex flex-col items-center justify-center text-[10px] text-slate-400 gap-1">
               <span>載入中…</span>
@@ -1071,17 +1271,17 @@
             <div class="cam-fallback hidden absolute inset-0 z-[2] bg-slate-900/95 flex flex-col items-center justify-center text-[10px] text-slate-400 gap-1 p-1.5 text-center">
               <span>無法載入</span>
             </div>
-            <span class="absolute top-1 left-1 z-[3] max-w-[66%] truncate px-1.5 py-0.5 rounded bg-slate-950/85 border border-white/15 ${isSix ? 'text-[9px]' : 'text-[10px]'} font-semibold text-white">
+            <span class="absolute top-1 left-1 z-[3] max-w-[66%] truncate px-1.5 py-0.5 rounded bg-slate-950/85 border border-white/15 ${isCompact ? 'text-[9px]' : 'text-[10px]'} font-semibold text-white">
               #${idx + 1} <span class="text-blue-300 font-medium">${escapeHtml(cam.road)} ${escapeHtml(cam.mile || '')}</span>
             </span>
-            <span class="absolute top-1 right-1 z-[3] px-1 py-0.5 rounded border ${isSix ? 'text-[9px]' : 'text-[10px]'} font-medium ${badgeCls}">
-              ${hls ? 'HLS ' : ''}${escapeHtml(dirArrow(normDir))}${isSix ? '' : escapeHtml(normDir === '未知' ? '' : normDir)}
+            <span class="absolute top-1 right-1 z-[3] px-1 py-0.5 rounded border ${isCompact ? 'text-[9px]' : 'text-[10px]'} font-medium ${badgeCls}">
+              ${hls ? 'HLS ' : ''}${escapeHtml(dirArrow(normDir))}${isCompact ? '' : escapeHtml(normDir === '未知' ? '' : normDir)}
             </span>
           </button>
-          <div class="${isSix ? 'px-2 py-1' : 'px-2.5 py-2'} flex items-center justify-between gap-1">
-            <p class="${isSix ? 'text-[10px]' : 'text-[11px]'} text-slate-200 truncate font-medium" title="${escapeHtml(cam.name)}">${escapeHtml(cam.name)}</p>
+          <div class="${isCompact ? 'px-2 py-1' : 'px-2.5 py-2'} flex items-center justify-between gap-1">
+            <p class="${isCompact ? 'text-[10px]' : 'text-[11px]'} text-slate-200 truncate font-medium" title="${escapeHtml(cam.name)}">${escapeHtml(cam.name)}</p>
             <button type="button" data-retry-id="${escapeHtml(cam.id)}" title="重拍"
-              class="${isSix ? 'w-5 h-5 text-[11px]' : 'w-7 h-7 text-xs'} rounded-md hover:bg-white/10 text-slate-300 shrink-0 flex items-center justify-center">↻</button>
+              class="${isCompact ? 'w-5 h-5 text-[11px]' : 'w-7 h-7 text-xs'} rounded-md hover:bg-white/10 text-slate-300 shrink-0 flex items-center justify-center">↻</button>
           </div>
         </article>
       `;
@@ -1116,11 +1316,17 @@
         return;
       }
 
-      const gridCls = layoutMode === 'one'
-        ? 'p-3 grid-cols-1 gap-3'
-        : (layoutMode === 'two' ? 'p-2.5 grid-cols-2 gap-2.5' : 'p-2 grid-cols-2 gap-2');
-      grid.className = `flex-1 overflow-y-auto grid ${gridCls} scrollbar-thin content-start auto-rows-max`;
+      const isStrip = layoutMode === 'strip';
+      if (isStrip) {
+        grid.className = 'flex-1 flex flex-row overflow-x-auto overflow-y-hidden gap-2.5 px-2.5 py-2 scrollbar-none snap-x snap-proximity items-stretch';
+      } else {
+        const gridCls = layoutMode === 'one'
+          ? 'p-3 grid-cols-1 gap-3'
+          : (layoutMode === 'two' ? 'p-2.5 grid-cols-2 gap-2.5' : 'p-2 grid-cols-2 gap-2');
+        grid.className = `flex-1 overflow-y-auto grid ${gridCls} scrollbar-thin content-start auto-rows-max`;
+      }
       grid.innerHTML = '';
+      renderRouteLine();
 
       const loadCardMedia = (card) => {
         const img = card.querySelector('img');
@@ -1199,7 +1405,7 @@
           });
         }, {
           root: grid,
-          rootMargin: '40px 0px',
+          rootMargin: isStrip ? '0px 160px' : '40px 0px',
           threshold: 0
         });
       }
@@ -1252,17 +1458,17 @@
             if (fb) fb.classList.add('hidden');
             if (img) {
               const target = cam.imageUrl || cam.url;
-              const fresh = `${target}${target.includes('?') ? '&' : '?'}_t=${Date.now()}`;
+              const freshRaw = `${target}${target.includes('?') ? '&' : '?'}_t=${Date.now()}`;
+              const fresh = (IS_APK && !cam.imageUrl) ? snapUrl(freshRaw) : freshRaw;
               img.dataset.src = fresh;
-              img.dataset.rawUrl = fresh;
+              img.dataset.rawUrl = freshRaw;
               img.dataset.loaded = '1';
               img.dataset.fallbackTried = '';
               img.dataset.proxyTried = '';
               img.classList.remove('opacity-20');
               const ph = card.querySelector('.cam-placeholder');
               if (ph) ph.classList.remove('hidden');
-              img.src = BLANK_IMG;
-              setTimeout(() => { img.src = fresh; }, 20);
+              img.src = fresh;
               return;
             }
             const video = card.querySelector('video');
@@ -1282,7 +1488,9 @@
 
       const sentinel = document.createElement('div');
       sentinel.id = 'scrollSentinel';
-      sentinel.className = 'col-span-full py-3 text-center text-[11px] text-slate-400';
+      sentinel.className = isStrip
+        ? 'shrink-0 w-16 flex items-center justify-center text-[10px] text-slate-400 text-center px-1'
+        : 'col-span-full py-3 text-center text-[11px] text-slate-400';
 
       const appendNextBatch = () => {
         if (renderedCount >= selectedCameras.length) {
@@ -1300,15 +1508,48 @@
           wireCard(node);
         });
         if (renderedCount < selectedCameras.length) {
-          sentinel.textContent = `向下滑動載入更多（已顯示 ${renderedCount} / ${selectedCameras.length}）`;
+          sentinel.textContent = isStrip
+            ? `+${selectedCameras.length - renderedCount}`
+            : `向下滑動載入更多（已顯示 ${renderedCount} / ${selectedCameras.length}）`;
           if (!sentinel.parentNode) grid.appendChild(sentinel);
         } else {
           sentinel.remove();
         }
       };
 
+      window.__appendStripBatch = appendNextBatch;
       grid.appendChild(sentinel);
       appendNextBatch();
+
+      if (isStrip && selectedCameras.length > 0) {
+        const initCam = selectedCameras.find(c => c.id === activeCardCamId) || selectedCameras[0];
+        setActiveCameraOnMap(initCam, false);
+        grid.onscroll = () => {
+          clearTimeout(stripScrollTimer);
+          stripScrollTimer = setTimeout(() => {
+            const rect = grid.getBoundingClientRect();
+            const centerX = rect.left + rect.width / 2;
+            let bestCard = null;
+            let bestDist = Infinity;
+            grid.querySelectorAll('.cam-card').forEach(c => {
+              const r = c.getBoundingClientRect();
+              const dist = Math.abs((r.left + r.width / 2) - centerX);
+              if (dist < bestDist) {
+                bestDist = dist;
+                bestCard = c;
+              }
+            });
+            if (bestCard) {
+              const cam = selectedCameras.find(c => c.id === bestCard.dataset.camId);
+              if (cam && cam.id !== activeCardCamId) {
+                setActiveCameraOnMap(cam, true);
+              }
+            }
+          }, 140);
+        };
+      } else {
+        grid.onscroll = null;
+      }
 
       if ('IntersectionObserver' in window && renderedCount < selectedCameras.length) {
         sentinelObserver = new IntersectionObserver((entries) => {
@@ -1317,7 +1558,7 @@
           }
         }, {
           root: grid,
-          rootMargin: '400px 0px'
+          rootMargin: isStrip ? '0px 300px' : '400px 0px'
         });
         sentinelObserver.observe(sentinel);
       }
@@ -1651,10 +1892,11 @@
     });
     document.getElementById('layoutToggleBtn').addEventListener('click', (e) => {
       e.stopPropagation();
-      const order = ['six', 'two', 'one'];
-      const labels = { six: '6格', two: '2欄', one: '1欄' };
+      const order = ['strip', 'six', 'two', 'one'];
+      const labels = { strip: '橫條', six: '6格', two: '2欄', one: '1欄' };
       layoutMode = order[(order.indexOf(layoutMode) + 1) % order.length];
       document.getElementById('layoutToggleLabel').textContent = labels[layoutMode];
+      applySheetLayout();
       renderSnapshots();
     });
     document.getElementById('reverseOrderBtn').addEventListener('click', (e) => {

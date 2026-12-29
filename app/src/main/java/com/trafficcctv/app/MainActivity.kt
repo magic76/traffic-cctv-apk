@@ -8,6 +8,8 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.util.Log
+import android.webkit.ConsoleMessage
 import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
@@ -35,12 +37,14 @@ import javax.net.ssl.X509TrustManager
 class MainActivity : Activity() {
 
     private lateinit var webView: WebView
+    private lateinit var container: FrameLayout
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
 
     companion object {
         private const val APP_HOST = "appassets.local"
         private const val START_URL = "https://$APP_HOST/index.html"
         private const val PROXY_PATH = "/__proxy"
+        private const val SNAP_PATH = "/__snap"
         private const val REQ_FILE_CHOOSER = 1001
         private const val REQ_LOCATION = 1002
         private const val DEFAULT_UA =
@@ -67,7 +71,43 @@ class MainActivity : Activity() {
         window.statusBarColor = Color.parseColor("#0b1120")
         window.navigationBarColor = Color.parseColor("#0b1120")
 
-        webView = WebView(this).apply {
+        container = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#0b1120"))
+            setOnApplyWindowInsetsListener { v, insets ->
+                @Suppress("DEPRECATION")
+                val top = insets.systemWindowInsetTop
+                @Suppress("DEPRECATION")
+                val bottom = insets.systemWindowInsetBottom
+                @Suppress("DEPRECATION")
+                val left = insets.systemWindowInsetLeft
+                @Suppress("DEPRECATION")
+                val right = insets.systemWindowInsetRight
+                v.setPadding(left, top, right, bottom)
+                insets
+            }
+        }
+
+        setContentView(container)
+        initWebView()
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun initWebView() {
+        webView = createWebView()
+        container.removeAllViews()
+        container.addView(
+            webView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        webView.loadUrl(START_URL)
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun createWebView(): WebView {
+        return WebView(this).apply {
             setBackgroundColor(Color.parseColor("#0b1120"))
             settings.apply {
                 javaScriptEnabled = true
@@ -109,6 +149,14 @@ class MainActivity : Activity() {
                         return proxyRequest(targetUrl)
                     }
 
+                    if (path == SNAP_PATH) {
+                        val targetUrl = uri.getQueryParameter("url")
+                        if (targetUrl.isNullOrBlank()) {
+                            return textResponse(400, "Bad Request", "Missing url parameter")
+                        }
+                        return snapshotRequest(targetUrl)
+                    }
+
                     val assetPath = if (path == "/" || path.isEmpty()) "index.html" else path.removePrefix("/")
                     return serveAsset(assetPath)
                 }
@@ -132,12 +180,29 @@ class MainActivity : Activity() {
                     view: WebView?,
                     detail: RenderProcessGoneDetail?
                 ): Boolean {
-                    view?.reload()
+                    Log.e("TrafficCCTV", "WebView render process gone, didCrash=${detail?.didCrash()}")
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            try {
+                                (view?.parent as? FrameLayout)?.removeView(view)
+                                view?.destroy()
+                            } catch (_: Exception) {
+                            }
+                            initWebView()
+                        }
+                    }
                     return true
                 }
             }
 
             webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                    if (consoleMessage != null && consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                        Log.e("TrafficCCTV-JS", "${consoleMessage.message()} @${consoleMessage.sourceId()}:${consoleMessage.lineNumber()}")
+                    }
+                    return super.onConsoleMessage(consoleMessage)
+                }
+
                 override fun onShowFileChooser(
                     webView: WebView?,
                     filePathCallback: ValueCallback<Array<Uri>>?,
@@ -167,32 +232,6 @@ class MainActivity : Activity() {
                 }
             }
         }
-
-        val container = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#0b1120"))
-            setOnApplyWindowInsetsListener { v, insets ->
-                @Suppress("DEPRECATION")
-                val top = insets.systemWindowInsetTop
-                @Suppress("DEPRECATION")
-                val bottom = insets.systemWindowInsetBottom
-                @Suppress("DEPRECATION")
-                val left = insets.systemWindowInsetLeft
-                @Suppress("DEPRECATION")
-                val right = insets.systemWindowInsetRight
-                v.setPadding(left, top, right, bottom)
-                insets
-            }
-            addView(
-                webView,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT
-                )
-            )
-        }
-
-        setContentView(container)
-        webView.loadUrl(START_URL)
     }
 
     private fun serveAsset(assetPath: String): WebResourceResponse {
@@ -211,6 +250,141 @@ class MainActivity : Activity() {
         } catch (_: Exception) {
             textResponse(404, "Not Found", "Asset not found: $assetPath")
         }
+    }
+
+    private fun snapshotRequest(rawUrl: String): WebResourceResponse {
+        val scheme = try {
+            Uri.parse(rawUrl).scheme?.lowercase()
+        } catch (_: Exception) {
+            null
+        }
+        if (scheme != "http" && scheme != "https") {
+            return textResponse(400, "Bad Request", "Unsupported scheme")
+        }
+
+        return try {
+            executeSnapshot(rawUrl, allowInsecureTls = false)
+        } catch (_: SSLException) {
+            try {
+                executeSnapshot(rawUrl, allowInsecureTls = true)
+            } catch (e: Exception) {
+                textResponse(502, "Bad Gateway", "TLS Snapshot error: ${e.message}")
+            }
+        } catch (e: Exception) {
+            textResponse(502, "Bad Gateway", "Snapshot error: ${e.message}")
+        }
+    }
+
+    private fun executeSnapshot(rawUrl: String, allowInsecureTls: Boolean): WebResourceResponse {
+        var currentUrl = rawUrl
+        var redirects = 0
+        var conn: HttpURLConnection
+
+        while (true) {
+            conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 5000
+                readTimeout = 6000
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", DEFAULT_UA)
+                setRequestProperty("Accept", "image/jpeg,multipart/x-mixed-replace,*/*")
+                setRequestProperty("Connection", "close")
+            }
+
+            if (allowInsecureTls && conn is HttpsURLConnection) {
+                conn.sslSocketFactory = permissiveSslContext.socketFactory
+                conn.setHostnameVerifier { _, _ -> true }
+            }
+
+            val code = conn.responseCode
+            if (code in 300..399 && redirects < 5) {
+                val location = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (!location.isNullOrBlank()) {
+                    currentUrl = URL(URL(currentUrl), location).toString()
+                    redirects++
+                    continue
+                }
+            }
+            break
+        }
+
+        val statusCode = conn.responseCode
+        val rawContentType = conn.contentType ?: ""
+        if (statusCode !in 200..299) {
+            conn.disconnect()
+            return textResponse(statusCode, "Upstream error", "HTTP $statusCode")
+        }
+
+        val headers = mapOf(
+            "Access-Control-Allow-Origin" to "*",
+            "Cache-Control" to "no-store"
+        )
+
+        val stream = conn.inputStream
+        val isMjpeg = rawContentType.contains("multipart/x-mixed-replace", ignoreCase = true)
+
+        return try {
+            if (!isMjpeg && rawContentType.contains("image/", ignoreCase = true)) {
+                val bytes = readLimited(stream, 1024 * 1024)
+                val mime = rawContentType.substringBefore(";").trim().ifBlank { "image/jpeg" }
+                WebResourceResponse(mime, null, 200, "OK", headers, ByteArrayInputStream(bytes))
+            } else {
+                val jpeg = extractFirstJpegFrame(stream, 1024 * 1024)
+                if (jpeg != null && jpeg.size > 128) {
+                    WebResourceResponse("image/jpeg", null, 200, "OK", headers, ByteArrayInputStream(jpeg))
+                } else {
+                    textResponse(502, "No JPEG frame", "Could not extract JPEG frame")
+                }
+            }
+        } finally {
+            try { stream.close() } catch (_: Exception) {}
+            try { conn.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    private fun readLimited(input: InputStream, maxBytes: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (total < maxBytes) {
+            val n = input.read(buf, 0, minOf(buf.size, maxBytes - total))
+            if (n <= 0) break
+            out.write(buf, 0, n)
+            total += n
+        }
+        return out.toByteArray()
+    }
+
+    private fun extractFirstJpegFrame(input: InputStream, maxBytes: Int): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var started = false
+        var prev = -1
+        var scanned = 0
+        while (scanned < maxBytes) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            for (i in 0 until n) {
+                val b = buf[i].toInt() and 0xFF
+                scanned++
+                if (!started) {
+                    if (prev == 0xFF && b == 0xD8) {
+                        started = true
+                        out.write(0xFF)
+                        out.write(0xD8)
+                    }
+                } else {
+                    out.write(b)
+                    if (prev == 0xFF && b == 0xD9 && out.size() > 512) {
+                        return out.toByteArray()
+                    }
+                    if (out.size() >= maxBytes) return null
+                }
+                prev = b
+            }
+        }
+        return null
     }
 
     private fun proxyRequest(rawUrl: String): WebResourceResponse {
@@ -244,8 +418,8 @@ class MainActivity : Activity() {
         while (true) {
             conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
-                connectTimeout = 10000
-                readTimeout = 15000
+                connectTimeout = 6000
+                readTimeout = 8000
                 requestMethod = "GET"
                 setRequestProperty("User-Agent", DEFAULT_UA)
                 setRequestProperty("Accept", "*/*")
@@ -386,8 +560,27 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onPause() {
+        if (::webView.isInitialized) {
+            webView.onPause()
+        }
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::webView.isInitialized) {
+            webView.onResume()
+            webView.postDelayed({
+                webView.evaluateJavascript("if(window.map && window.map.invalidateSize) window.map.invalidateSize();", null)
+            }, 200)
+        }
+    }
+
     override fun onDestroy() {
-        webView.destroy()
+        if (::webView.isInitialized) {
+            webView.destroy()
+        }
         super.onDestroy()
     }
 
