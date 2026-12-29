@@ -1,0 +1,2069 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="referrer" content="no-referrer" />
+  <title>路況快拍圈 APK — 全鏡頭解鎖版</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      height: 100%;
+      width: 100%;
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      font-family: "Inter", "Noto Sans TC", -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: #0b1120;
+      color: #f1f5f9;
+      -webkit-tap-highlight-color: transparent;
+    }
+    #map {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100dvh;
+      z-index: 1;
+      background: #0f172a;
+    }
+    #lassoCanvas {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100dvh;
+      z-index: 350;
+      pointer-events: none;
+      touch-action: none;
+    }
+    #lassoCanvas.active {
+      pointer-events: auto;
+      cursor: crosshair;
+    }
+    .glass {
+      background: rgba(9, 14, 28, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+    }
+    .glass-soft {
+      background: rgba(15, 23, 42, 0.88);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+    .cam-card {
+      flex-shrink: 0;
+    }
+    .cam-card img, .cam-card video {
+      aspect-ratio: 16 / 9;
+      object-fit: cover;
+      width: 100%;
+      background: #0f172a;
+      display: block;
+    }
+    #snapshotGrid {
+      min-height: 0;
+      overscroll-behavior: contain;
+      -webkit-overflow-scrolling: touch;
+    }
+    .leaflet-popup-content-wrapper {
+      background: rgba(15, 23, 42, 0.96);
+      color: #f8fafc;
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      border-radius: 0.75rem;
+    }
+    .leaflet-popup-tip {
+      background: rgba(15, 23, 42, 0.96);
+    }
+    .leaflet-control-zoom {
+      border: 1px solid rgba(255, 255, 255, 0.14) !important;
+      border-radius: 0.75rem !important;
+      overflow: hidden;
+      box-shadow: 0 8px 20px rgba(0,0,0,0.4) !important;
+      margin-left: 14px !important;
+      margin-bottom: 18px !important;
+    }
+    .leaflet-control-zoom a {
+      background: rgba(9, 14, 28, 0.9) !important;
+      color: #e2e8f0 !important;
+      border-bottom-color: rgba(255, 255, 255, 0.1) !important;
+    }
+    .leaflet-control-zoom a:hover {
+      background: rgba(30, 41, 59, 0.95) !important;
+      color: #ffffff !important;
+    }
+    .leaflet-control-attribution {
+      background: rgba(9, 14, 28, 0.55) !important;
+      color: #94a3b8 !important;
+      font-size: 10px !important;
+    }
+    .leaflet-control-attribution a {
+      color: #cbd5e1 !important;
+    }
+    .pill-active {
+      background: #2563eb !important;
+      color: #ffffff !important;
+      border-color: #60a5fa !important;
+      box-shadow: 0 4px 14px rgba(37, 99, 235, 0.45);
+    }
+    .scrollbar-none::-webkit-scrollbar { display: none; }
+    .scrollbar-none { -ms-overflow-style: none; scrollbar-width: none; }
+    .scrollbar-thin::-webkit-scrollbar { width: 5px; height: 5px; }
+    .scrollbar-thin::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.35); border-radius: 999px; }
+    .scrollbar-thin::-webkit-scrollbar-track { background: transparent; }
+
+    /* Floating sheet transition */
+    #snapshotSheet {
+      transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), height 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+    }
+  </style>
+</head>
+<body>
+  <!-- Full-screen Map Background -->
+  <div id="map"></div>
+  <canvas id="lassoCanvas"></canvas>
+
+  <!-- Top Floating Controls (left-anchored on desktop so right sheet stays unobstructed) -->
+  <div class="fixed top-3 left-3 right-3 lg:right-auto lg:max-w-[calc(100vw-440px)] z-[500] flex flex-col gap-2 pointer-events-none">
+    <!-- Row 1: Brand + Actions Pill -->
+    <div class="flex items-center gap-2 flex-wrap">
+      <div class="glass pointer-events-auto rounded-full px-3.5 py-2 flex items-center gap-2 shrink-0">
+        <div class="w-6 h-6 rounded-full bg-blue-600/30 border border-blue-400/50 flex items-center justify-center">
+          <i data-lucide="camera" class="w-3.5 h-3.5 text-blue-300"></i>
+        </div>
+        <span class="text-sm font-semibold text-white tracking-tight">路況快拍圈</span>
+        <span id="camCountBadge" class="text-[11px] text-slate-300 border-l border-white/15 pl-2">6 支</span>
+      </div>
+
+      <div class="glass pointer-events-auto rounded-full p-1 flex items-center gap-1 shrink-0">
+        <button id="openSaveBtn" type="button" disabled title="存成常用圈"
+          class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-medium text-slate-200 hover:bg-white/10 disabled:opacity-35 disabled:cursor-not-allowed transition">
+          <i data-lucide="bookmark-plus" class="w-3.5 h-3.5"></i>
+          <span class="hidden sm:inline">存圈</span>
+        </button>
+        <button id="loadFreewayBtn" type="button" title="載入全台國道+省道 CCTV"
+          class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 transition">
+          <i data-lucide="globe" class="w-3.5 h-3.5"></i>
+          <span>全台載入</span>
+        </button>
+        <button id="toggleCmsBtn" type="button" title="顯示/隱藏國道 CMS 看板與即時事件"
+          class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-medium text-amber-300 hover:bg-amber-500/20 transition">
+          <i data-lucide="triangle-alert" class="w-3.5 h-3.5"></i>
+          <span>看板</span>
+        </button>
+        <button id="toggleRadarBtn" type="button" title="顯示/隱藏即時降雨雷達圖層"
+          class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-medium text-cyan-300 hover:bg-cyan-500/20 transition">
+          <i data-lucide="cloud-rain" class="w-3.5 h-3.5"></i>
+          <span>雷達</span>
+        </button>
+        <button id="openImportBtn" type="button" title="匯入 TDX JSON / XML"
+          class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-medium text-blue-300 hover:bg-blue-500/20 transition">
+          <i data-lucide="upload" class="w-3.5 h-3.5"></i>
+          <span class="hidden sm:inline">匯入</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Row 2: Floating Chips (Road Filters + Presets + Saved Zones) -->
+    <div class="flex items-center gap-1.5 overflow-x-auto scrollbar-none pointer-events-auto py-0.5 max-w-full">
+      <div id="roadFilters" class="flex items-center gap-1.5 shrink-0"></div>
+      <span class="w-px h-4 bg-white/20 shrink-0 mx-0.5"></span>
+      <button type="button" data-preset="north" class="preset-btn glass-soft px-2.5 py-1 rounded-full text-xs text-slate-200 hover:bg-slate-700/80 shrink-0 transition">全覽</button>
+      <button type="button" data-preset="n3_tucheng" class="preset-btn glass-soft px-2.5 py-1 rounded-full text-xs text-slate-200 hover:bg-slate-700/80 shrink-0 transition">國3 土城</button>
+      <button type="button" data-preset="n2_taoyuan" class="preset-btn glass-soft px-2.5 py-1 rounded-full text-xs text-slate-200 hover:bg-slate-700/80 shrink-0 transition">國2 桃園</button>
+      <button type="button" data-preset="hsinchu" class="preset-btn glass-soft px-2.5 py-1 rounded-full text-xs text-slate-200 hover:bg-slate-700/80 shrink-0 transition">寶山・台68</button>
+      <div id="savedZonesBar" class="flex items-center gap-1.5 shrink-0"></div>
+    </div>
+  </div>
+
+  <!-- Draw Mode Active Banner -->
+  <div id="drawBanner"
+    class="hidden fixed top-28 lg:top-4 left-1/2 -translate-x-1/2 z-[520] px-4 py-2 rounded-full bg-blue-600/90 border border-blue-300/60 text-xs sm:text-sm font-medium text-white shadow-2xl backdrop-blur flex items-center gap-2 pointer-events-none whitespace-nowrap">
+    <i data-lucide="lasso" class="w-4 h-4"></i>
+    <span>直接在路上畫一圈，放開即全部快拍</span>
+  </div>
+
+  <!-- Floating Primary Action Buttons (Bottom-left on mobile above sheet, or beside sheet on desktop) -->
+  <div id="fabGroup" class="fixed bottom-[86px] right-3 lg:bottom-5 lg:right-[420px] z-[510] flex flex-col items-end gap-2.5 transition-all duration-300">
+    <button id="locateBtn" type="button" title="定位並抓附近 5 公里鏡頭"
+      class="glass w-11 h-11 rounded-full flex items-center justify-center text-cyan-300 hover:bg-cyan-600/40 hover:text-white transition">
+      <i data-lucide="locate-fixed" class="w-4 h-4"></i>
+    </button>
+
+    <button id="clearSelectionBtn" type="button" title="清除圈選範圍"
+      class="hidden glass w-11 h-11 rounded-full flex items-center justify-center text-slate-200 hover:bg-rose-600/80 hover:text-white transition">
+      <i data-lucide="eraser" class="w-4 h-4"></i>
+    </button>
+
+    <button id="reopenSheetBtn" type="button" title="開啟快拍牆"
+      class="hidden glass px-3.5 h-11 rounded-full items-center gap-2 text-xs font-medium text-slate-100 hover:bg-slate-800/90 transition">
+      <i data-lucide="layout-grid" class="w-4 h-4 text-blue-400"></i>
+      <span>快拍牆</span>
+      <span id="fabCountBadge" class="px-1.5 py-0.5 rounded-full bg-blue-600 text-[10px] font-semibold">0</span>
+    </button>
+
+    <button id="toggleDrawBtn" type="button"
+      class="h-12 px-4 rounded-full bg-blue-600 hover:bg-blue-500 border border-blue-300/50 text-white font-semibold text-sm shadow-2xl flex items-center gap-2 transition active:scale-95">
+      <i data-lucide="lasso" class="w-4 h-4"></i>
+      <span id="toggleDrawLabel">圈選路段</span>
+    </button>
+  </div>
+
+  <!-- Floating Snapshot Sheet (Bottom Sheet on Mobile / Right Floating Card on Desktop) -->
+  <aside id="snapshotSheet"
+    class="glass fixed z-[550] left-2 right-2 bottom-2 rounded-2xl flex flex-col overflow-hidden h-[66px] lg:left-auto lg:top-3 lg:right-3 lg:bottom-3 lg:w-[392px] lg:h-auto">
+    <!-- Sheet Header / Handle -->
+    <div id="sheetHeader" class="px-3.5 py-2.5 border-b border-white/10 flex items-center justify-between gap-2 shrink-0 cursor-pointer lg:cursor-default select-none">
+      <div class="min-w-0 flex items-center gap-2.5">
+        <span class="w-1 h-6 rounded-full bg-blue-500 lg:block hidden"></span>
+        <div class="min-w-0">
+          <div class="flex items-center gap-2">
+            <h2 class="text-sm font-semibold text-white truncate">即時快拍牆</h2>
+            <span id="selectedCountPill" class="px-2 py-0.5 rounded-full text-[11px] bg-blue-500/25 text-blue-200 border border-blue-400/30 font-medium">0 支</span>
+          </div>
+          <p id="lastRefreshText" class="text-[11px] text-slate-300/80 truncate">尚未圈選</p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button id="refreshAllBtn" type="button" title="全部重拍"
+          class="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-100 transition">
+          <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+        </button>
+        <button id="toggleSheetBtn" type="button" title="展開/收合"
+          class="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-100 transition">
+          <i id="sheetChevron" data-lucide="chevron-up" class="w-4 h-4 lg:hidden"></i>
+          <i data-lucide="panel-right-close" class="w-4 h-4 hidden lg:block"></i>
+        </button>
+      </div>
+    </div>
+
+    <!-- Compact Toolbar inside Sheet -->
+    <div class="px-3.5 py-2 border-b border-white/10 flex items-center justify-between gap-2 text-[11px] text-slate-300 shrink-0 bg-slate-950/30 flex-wrap">
+      <div class="flex items-center gap-1.5 text-emerald-300/90 font-medium">
+        <i data-lucide="eye" class="w-3.5 h-3.5"></i>
+        <span>無上限・畫面才載入</span>
+      </div>
+      <div class="flex items-center gap-1.5">
+        <button id="layoutToggleBtn" type="button" title="切換顯示模式（6格 / 2欄 / 1欄）"
+          class="px-2 py-1 rounded-lg bg-slate-900/80 border border-white/15 text-slate-200 hover:bg-white/10 inline-flex items-center gap-1 text-[11px] transition">
+          <i data-lucide="layout-grid" class="w-3 h-3"></i>
+          <span id="layoutToggleLabel">6格</span>
+        </button>
+        <button id="reverseOrderBtn" type="button" title="反轉排序順序"
+          class="px-2 py-1 rounded-lg bg-slate-900/80 border border-white/15 text-slate-200 hover:bg-white/10 inline-flex items-center gap-1 text-[11px] transition">
+          <i data-lucide="arrow-up-down" class="w-3 h-3"></i>
+          <span id="reverseOrderLabel">順向</span>
+        </button>
+        <select id="autoRefreshSelect" aria-label="自動刷新間隔"
+          class="px-2 py-1 rounded-lg text-[11px] bg-slate-900/80 border border-white/15 text-slate-200 focus:outline-none focus:border-blue-400">
+          <option value="0">手動刷新</option>
+          <option value="15">15 秒自動</option>
+          <option value="30">30 秒自動</option>
+          <option value="60">60 秒自動</option>
+        </select>
+      </div>
+    </div>
+
+    <!-- Direction Filter Pills (Scheme A) -->
+    <!-- Direction Filter Pills (Scheme A) + Section Dropdown when a specific road is active -->
+    <div id="sectionFilterRow" class="hidden px-3.5 py-1.5 border-b border-white/10 flex items-center gap-2 text-[11px] bg-blue-950/35 shrink-0">
+      <span id="sectionRoadBadge" class="px-2 py-0.5 rounded-full bg-blue-600/30 border border-blue-400/40 text-blue-200 font-medium whitespace-nowrap shrink-0"></span>
+      <select id="sectionFilterSelect" aria-label="篩選路段"
+        class="flex-1 min-w-0 px-2 py-1 rounded-lg bg-slate-900/90 border border-white/15 text-slate-100 text-[11px] focus:outline-none focus:border-blue-400">
+        <option value="ALL">全部路段</option>
+      </select>
+    </div>
+    <div id="directionFilterBar" class="px-3.5 py-2 border-b border-white/10 flex items-center gap-1.5 overflow-x-auto scrollbar-none shrink-0 bg-slate-950/20"></div>
+
+    <!-- Sampling notice -->
+    <div id="samplingNotice" class="hidden px-3.5 py-1.5 bg-amber-500/15 border-b border-amber-400/20 text-[11px] text-amber-200 flex items-center gap-1.5 shrink-0">
+      <i data-lucide="info" class="w-3.5 h-3.5 shrink-0"></i>
+      <span id="samplingNoticeText"></span>
+    </div>
+
+    <!-- Snapshot Grid (default 1-column scrollable to avoid squeezing) -->
+    <div id="snapshotGrid" class="flex-1 overflow-y-auto p-3 grid grid-cols-1 gap-3 scrollbar-thin content-start auto-rows-max"></div>
+  </aside>
+
+  <!-- Import JSON Modal -->
+  <div id="importModal" class="hidden fixed inset-0 z-[1000] bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass w-full max-w-lg rounded-2xl overflow-hidden">
+      <div class="px-5 py-4 border-b border-white/10 flex items-center justify-between">
+        <h3 class="text-sm font-semibold text-white">匯入 TDX / 政府開放資料 CCTV JSON / XML</h3>
+        <button id="closeImportBtn" type="button" class="text-slate-400 hover:text-white"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+      <div class="p-5 space-y-4 text-xs text-slate-300">
+        <p class="leading-relaxed text-slate-300/90">
+          APK 版已解除瀏覽器限制：<strong>支援 <code>http://</code>、<code>https://</code> 與 HLS (<code>.m3u8</code>)</strong>，並內建免 CORS 代理。可直接上傳 JSON / XML 檔案、貼上內容，或一鍵載入國道全部即時鏡頭。
+        </p>
+
+        <label class="flex items-center gap-2 cursor-pointer select-none">
+          <input id="httpsOnlyToggle" type="checkbox" class="accent-blue-500" />
+          <span>只保留 <code class="text-emerald-400">https://</code> 且非 HLS (<code>.m3u8</code>) 的鏡頭（APK 預設全開）</span>
+        </label>
+
+        <div>
+          <label class="block mb-1.5 text-slate-200 font-medium">選擇 JSON / XML 檔案</label>
+          <input id="importFileInput" type="file" accept=".json,.xml,application/json,text/xml,application/xml"
+            class="w-full text-xs text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-blue-500/25 file:text-blue-200 hover:file:bg-blue-500/35 cursor-pointer" />
+        </div>
+
+        <div>
+          <label class="block mb-1.5 text-slate-200 font-medium">或貼上 JSON</label>
+          <textarea id="importTextarea" rows="4"
+            placeholder='[{"RoadName":"國道3號","LocationMile":"45K+240","PositionLat":24.950061,"PositionLon":121.408069,"VideoStreamURL":"https://cctvn.freeway.gov.tw/abs2mjpg/bmjpg?camera=3450"}]'
+            class="w-full rounded-xl bg-slate-950/80 border border-white/15 p-2.5 text-xs text-slate-200 focus:outline-none focus:border-blue-400 font-mono"></textarea>
+        </div>
+
+        <div id="importError" class="hidden text-rose-400 text-xs"></div>
+
+        <div class="flex items-center justify-end gap-2 pt-1">
+          <button id="resetDemoBtn" type="button" class="px-3 py-1.5 rounded-lg border border-white/15 hover:bg-white/10 text-slate-200 transition">還原示範鏡頭</button>
+          <button id="confirmImportBtn" type="button" class="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium transition">匯入並顯示</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Save Zone Modal -->
+  <div id="saveModal" class="hidden fixed inset-0 z-[1000] bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass w-full max-w-sm rounded-2xl overflow-hidden">
+      <div class="px-5 py-4 border-b border-white/10 flex items-center justify-between">
+        <h3 class="text-sm font-semibold text-white">儲存常用快拍圈</h3>
+        <button id="closeSaveBtn" type="button" class="text-slate-400 hover:text-white"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+      <div class="p-5 space-y-3">
+        <input id="saveZoneName" type="text" maxlength="20" placeholder="例如：上班通勤、國3土城段"
+          class="w-full rounded-xl bg-slate-950/80 border border-white/15 px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-400" />
+        <p class="text-[11px] text-slate-300/80">儲存在瀏覽器 localStorage，下次點一下頂部膠囊即可一鍵重拍。</p>
+        <div class="flex justify-end gap-2 pt-1">
+          <button id="cancelSaveBtn" type="button" class="px-3 py-1.5 rounded-lg border border-white/15 hover:bg-white/10 text-xs text-slate-200">取消</button>
+          <button id="confirmSaveBtn" type="button" class="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white">儲存</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Zoom Camera Modal -->
+  <div id="zoomModal" class="hidden fixed inset-0 z-[1000] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass w-full max-w-3xl rounded-2xl overflow-hidden">
+      <div class="px-4 py-3 border-b border-white/10 flex items-center justify-between gap-3">
+        <div class="min-w-0">
+          <h3 id="zoomTitle" class="text-sm font-semibold text-white truncate"></h3>
+          <p id="zoomMeta" class="text-[11px] text-slate-300/80 truncate"></p>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <button id="zoomRefreshBtn" type="button" class="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-xs text-slate-100 inline-flex items-center gap-1">
+            <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>重整
+          </button>
+          <a id="zoomExternalLink" href="#" target="_blank" rel="noopener noreferrer"
+            class="px-2.5 py-1 rounded-lg bg-blue-500/20 hover:bg-blue-500/30 border border-blue-400/30 text-xs text-blue-200 inline-flex items-center gap-1">
+            <i data-lucide="external-link" class="w-3.5 h-3.5"></i>原網址
+          </a>
+          <button id="closeZoomBtn" type="button" class="text-slate-400 hover:text-white p-1"><i data-lucide="x" class="w-4 h-4"></i></button>
+        </div>
+      </div>
+      <div class="bg-black/90 flex items-center justify-center relative min-h-[260px]">
+        <img id="zoomImg" referrerpolicy="no-referrer" alt="即時路況影像" class="max-h-[70vh] w-full object-contain" />
+        <video id="zoomVideo" autoplay muted playsinline controls class="hidden max-h-[70vh] w-full object-contain bg-black"></video>
+        <div id="zoomFallback" class="hidden absolute inset-0 flex flex-col items-center justify-center text-slate-400 text-xs p-6 text-center gap-2">
+          <i data-lucide="video-off" class="w-8 h-8 text-slate-600"></i>
+          <p>此攝影機目前無法載入（可能離線、連線數已滿，或政府主機暫時無回應）</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="pointer-events-none fixed top-24 lg:bottom-6 lg:top-auto left-1/2 -translate-x-1/2 z-[1100] opacity-0 -translate-y-2 lg:translate-y-2 transition-all duration-200 px-4 py-2 rounded-full glass text-xs text-white whitespace-nowrap"></div>
+
+  <script>
+    // Verified HTTPS freeway CCTV demo dataset (sourced from data.gov.tw/dataset/37665 & verified interchange coords)
+    const DEMO_CAMERAS = [
+      {
+        id: 'cam-3450',
+        road: '國道3號',
+        mile: '45.2K',
+        direction: '北向',
+        name: '樹林交流道 → 土城交流道',
+        lat: 24.950061,
+        lng: 121.408069,
+        url: 'https://cctvn.freeway.gov.tw/abs2mjpg/bmjpg?camera=3450'
+      },
+      {
+        id: 'cam-21840',
+        road: '國道2號',
+        mile: '18.5K',
+        direction: '西向',
+        name: '大湳交流道 → 南桃園交流道',
+        lat: 24.973276,
+        lng: 121.309175,
+        url: 'https://cctvn.freeway.gov.tw/abs2mjpg/bmjpg?camera=21840'
+      },
+      {
+        id: 'cam-2030',
+        road: '國道2號',
+        mile: '3.4K',
+        direction: '東向',
+        name: '大園交流道 → 大竹交流道',
+        lat: 25.0588,
+        lng: 121.2133,
+        url: 'https://cctvn.freeway.gov.tw/abs2mjpg/bmjpg?camera=2030'
+      },
+      {
+        id: 'cam-3921',
+        road: '國道3號',
+        mile: '92.6K',
+        direction: '北向',
+        name: '寶山休息站 → 竹林交流道',
+        lat: 24.756,
+        lng: 121.025,
+        url: 'https://cctvn.freeway.gov.tw/abs2mjpg/bmjpg?camera=3921'
+      },
+      {
+        id: 'cam-3930',
+        road: '國道3號',
+        mile: '93.5K',
+        direction: '南向',
+        name: '竹林交流道 → 寶山休息站',
+        lat: 24.7555,
+        lng: 121.020,
+        url: 'https://cctvn.freeway.gov.tw/abs2mjpg/bmjpg?camera=3930'
+      },
+      {
+        id: 'cam-69180',
+        road: '台68線',
+        mile: '18.3K',
+        direction: '西向',
+        name: '竹東交流道 → 芎林交流道',
+        lat: 24.747219,
+        lng: 121.092808,
+        url: 'https://cctvn.freeway.gov.tw/abs2mjpg/bmjpg?camera=69180'
+      }
+    ];
+
+    const PRESETS = {
+      north: { center: [24.90, 121.24], zoom: 10 },
+      n3_tucheng: { center: [24.9505, 121.404], zoom: 14 },
+      n2_taoyuan: { center: [25.015, 121.26], zoom: 12 },
+      hsinchu: { center: [24.752, 121.06], zoom: 13 }
+    };
+
+    const STORAGE_KEY = 'cctv_lasso_saved_zones_v1';
+    const CACHE_KEY_FREEWAY = 'cctv_all_tw_xml_cache_v2';
+    const FREEWAY_CCTV_XML_URL = 'https://tisvcloud.freeway.gov.tw/history/motc20/CCTV.xml';
+    const THB_CCTV_XML_URL = 'https://cctv-maintain.thb.gov.tw/opendataCCTVs.xml';
+    const CMS_STATIC_XML_URL = 'https://tisvcloud.freeway.gov.tw/history/motc20/CMS.xml';
+    const CMS_LIVE_XML_URL = 'https://tisvcloud.freeway.gov.tw/history/motc20/CMSLive.xml';
+    const RAINVIEWER_API_URL = 'https://api.rainviewer.com/public/weather-maps.json';
+    const IS_APK = !!(window.TrafficApkBridge && typeof window.TrafficApkBridge.isApk === 'function' && window.TrafficApkBridge.isApk());
+
+    function proxyUrl(url) {
+      if (!IS_APK || !url) return url;
+      return `https://appassets.local/__proxy?url=${encodeURIComponent(url)}`;
+    }
+
+    function isHlsUrl(url) {
+      return typeof url === 'string' && url.split('?')[0].toLowerCase().endsWith('.m3u8');
+    }
+
+    let activeHlsInstances = [];
+    let zoomHlsInstance = null;
+
+    function destroyCardHls() {
+      activeHlsInstances.forEach(h => { try { h.destroy(); } catch (_) {} });
+      activeHlsInstances = [];
+    }
+
+    function destroyZoomHls() {
+      if (zoomHlsInstance) {
+        try { zoomHlsInstance.destroy(); } catch (_) {}
+        zoomHlsInstance = null;
+      }
+      const v = document.getElementById('zoomVideo');
+      if (v) {
+        try { v.pause(); v.removeAttribute('src'); v.load(); } catch (_) {}
+      }
+    }
+
+    function attachHls(videoEl, rawUrl, onError) {
+      const target = IS_APK ? proxyUrl(rawUrl) : rawUrl;
+      if (window.Hls && Hls.isSupported()) {
+        const hls = new Hls({
+          enableWorker: false,
+          lowLatencyMode: true,
+          xhrSetup: (xhr) => { xhr.withCredentials = false; }
+        });
+        hls.loadSource(target);
+        hls.attachMedia(videoEl);
+        hls.on(Hls.Events.ERROR, (_, data) => {
+          if (data && data.fatal) {
+            try { hls.destroy(); } catch (_) {}
+            if (onError) onError();
+          }
+        });
+        return hls;
+      } else if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
+        videoEl.src = target;
+        videoEl.onerror = () => { if (onError) onError(); };
+      } else if (onError) {
+        onError();
+      }
+      return null;
+    }
+
+    let allCameras = [...DEMO_CAMERAS];
+    let activeRoad = 'ALL';
+    let activeSection = 'ALL';
+    let activeDirection = 'ALL';
+    let reverseOrder = false;
+    // 'six' (2x3 compact, default), 'two' (2-col normal), 'one' (1-col full)
+    let layoutMode = 'six';
+    let drawMode = false;
+    let isDrawing = false;
+    let screenPoints = [];
+    let currentPolygonLatLngs = null;
+    let polygonHits = [...DEMO_CAMERAS];
+    let selectedCameras = [...DEMO_CAMERAS];
+    let totalInPolygon = DEMO_CAMERAS.length;
+    let refreshStamp = Date.now();
+    let autoRefreshTimer = null;
+    let zoomCamera = null;
+    let savedZones = loadSavedZones();
+    let mobileSheetExpanded = false;
+    let desktopSheetOpen = true;
+
+    // Map init (full screen, zoom control at bottomleft, canvas renderer for 1900+ markers)
+    const map = L.map('map', { zoomControl: false, preferCanvas: true }).setView(PRESETS.north.center, PRESETS.north.zoom);
+    L.control.zoom({ position: 'bottomleft' }).addTo(map);
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 18,
+      attribution: 'Tiles &copy; Esri'
+    }).addTo(map);
+
+    const markersLayer = L.layerGroup().addTo(map);
+    const polygonLayer = L.layerGroup().addTo(map);
+    const cmsLayer = L.layerGroup().addTo(map);
+    const userLocLayer = L.layerGroup().addTo(map);
+    let radarTileLayer = null;
+    let cmsEnabled = false;
+    let radarEnabled = false;
+    let cmsItems = [];
+
+    const lassoCanvas = document.getElementById('lassoCanvas');
+    const ctx = lassoCanvas.getContext('2d');
+    const snapshotSheet = document.getElementById('snapshotSheet');
+    const fabGroup = document.getElementById('fabGroup');
+    const reopenSheetBtn = document.getElementById('reopenSheetBtn');
+
+    function isDesktop() {
+      return window.innerWidth >= 1024;
+    }
+
+    function applySheetLayout() {
+      const chevron = document.getElementById('sheetChevron');
+      if (isDesktop()) {
+        snapshotSheet.style.height = '';
+        if (desktopSheetOpen) {
+          snapshotSheet.classList.remove('translate-x-[115%]', 'opacity-0', 'pointer-events-none');
+          reopenSheetBtn.classList.add('hidden');
+          reopenSheetBtn.classList.remove('flex');
+          fabGroup.style.right = '420px';
+          fabGroup.style.bottom = '20px';
+        } else {
+          snapshotSheet.classList.add('translate-x-[115%]', 'opacity-0', 'pointer-events-none');
+          reopenSheetBtn.classList.remove('hidden');
+          reopenSheetBtn.classList.add('flex');
+          fabGroup.style.right = '16px';
+          fabGroup.style.bottom = '20px';
+        }
+      } else {
+        snapshotSheet.classList.remove('translate-x-[115%]', 'opacity-0', 'pointer-events-none');
+        reopenSheetBtn.classList.add('hidden');
+        reopenSheetBtn.classList.remove('flex');
+        fabGroup.style.right = '12px';
+        if (mobileSheetExpanded) {
+          snapshotSheet.style.height = '78dvh';
+          fabGroup.style.bottom = 'calc(78dvh + 14px)';
+          chevron.style.transform = 'rotate(180deg)';
+        } else {
+          snapshotSheet.style.height = '66px';
+          fabGroup.style.bottom = '84px';
+          chevron.style.transform = 'rotate(0deg)';
+        }
+      }
+    }
+
+    function resizeCanvas() {
+      lassoCanvas.width = window.innerWidth;
+      lassoCanvas.height = window.innerHeight;
+      applySheetLayout();
+      map.invalidateSize();
+    }
+    resizeCanvas();
+    window.addEventListener('resize', resizeCanvas);
+
+    function loadSavedZones() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        return raw ? JSON.parse(raw) : [];
+      } catch (e) {
+        return [];
+      }
+    }
+
+    function persistSavedZones() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(savedZones));
+      } catch (e) {
+        // Ignore storage errors
+      }
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.remove('opacity-0', '-translate-y-2', 'lg:translate-y-2');
+      el.classList.add('opacity-100', 'translate-y-0');
+      clearTimeout(el._t);
+      el._t = setTimeout(() => {
+        el.classList.add('opacity-0', '-translate-y-2', 'lg:translate-y-2');
+        el.classList.remove('opacity-100', 'translate-y-0');
+      }, 2400);
+    }
+
+    function withCacheBust(url) {
+      const sep = url.includes('?') ? '&' : '?';
+      return `${url}${sep}_t=${refreshStamp}`;
+    }
+
+    function getFilteredPool() {
+      let list = allCameras;
+      if (activeRoad === 'SRC_NFB') list = list.filter(c => c.source === '國道' || c.road.startsWith('國道'));
+      else if (activeRoad === 'SRC_THB') list = list.filter(c => c.source === '省道' || !c.road.startsWith('國道'));
+      else if (activeRoad !== 'ALL') list = list.filter(c => c.road === activeRoad);
+      if (activeSection !== 'ALL' && activeRoad !== 'ALL' && activeRoad !== 'SRC_NFB' && activeRoad !== 'SRC_THB') {
+        list = list.filter(c => c.name === activeSection);
+      }
+      return list;
+    }
+
+    function renderSectionFilter() {
+      const row = document.getElementById('sectionFilterRow');
+      const badge = document.getElementById('sectionRoadBadge');
+      const sel = document.getElementById('sectionFilterSelect');
+      if (!row || !badge || !sel) return;
+
+      const isSpecificRoad = activeRoad !== 'ALL' && activeRoad !== 'SRC_NFB' && activeRoad !== 'SRC_THB';
+      if (!isSpecificRoad) {
+        row.classList.add('hidden');
+        return;
+      }
+
+      const roadCams = allCameras.filter(c => c.road === activeRoad);
+      const secCounts = {};
+      const secMinMile = {};
+      roadCams.forEach(c => {
+        const key = c.name || '未命名路段';
+        secCounts[key] = (secCounts[key] || 0) + 1;
+        const m = parseMile(c.mile);
+        if (m !== null && (secMinMile[key] === undefined || m < secMinMile[key])) {
+          secMinMile[key] = m;
+        }
+      });
+
+      const sections = Object.keys(secCounts).sort((a, b) => {
+        const ma = secMinMile[a] ?? 99999;
+        const mb = secMinMile[b] ?? 99999;
+        return ma !== mb ? ma - mb : a.localeCompare(b, 'zh-Hant');
+      });
+
+      if (activeSection !== 'ALL' && !secCounts[activeSection]) {
+        activeSection = 'ALL';
+      }
+
+      badge.textContent = `${activeRoad} · ${roadCams.length}支`;
+      sel.innerHTML = `<option value="ALL">全部路段（${sections.length} 段）</option>` +
+        sections.map(s => `<option value="${escapeHtml(s)}"${s === activeSection ? ' selected' : ''}>${escapeHtml(s)}（${secCounts[s]}）</option>`).join('');
+      row.classList.remove('hidden');
+    }
+
+    function pointInPolygon(lat, lng, poly) {
+      let inside = false;
+      for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const yi = poly[i][0], xi = poly[i][1];
+        const yj = poly[j][0], xj = poly[j][1];
+        const intersect = ((yi > lat) !== (yj > lat)) &&
+          (lng < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-12) + xi);
+        if (intersect) inside = !inside;
+      }
+      return inside;
+    }
+
+    const DIR_ORDER = ['南向', '北向', '東向', '西向', '雙向'];
+
+    function normalizeDir(raw) {
+      const s = String(raw || '').trim().toUpperCase();
+      if (!s) return '未知';
+      if (s === 'S' || s.includes('南')) return '南向';
+      if (s === 'N' || s.includes('北')) return '北向';
+      if (s === 'E' || s.includes('東')) return '東向';
+      if (s === 'W' || s.includes('西')) return '西向';
+      if (s === 'O' || s.includes('雙')) return '雙向';
+      return String(raw).trim();
+    }
+
+    function dirArrow(dir) {
+      const d = normalizeDir(dir);
+      if (d === '南向') return '↓';
+      if (d === '北向') return '↑';
+      if (d === '東向') return '→';
+      if (d === '西向') return '←';
+      if (d === '雙向') return '↕';
+      return '';
+    }
+
+    function dirColorHex(dir, selected) {
+      const d = normalizeDir(dir);
+      if (d === '南向') return selected ? '#3b82f6' : '#60a5fa';
+      if (d === '北向') return selected ? '#f59e0b' : '#fbbf24';
+      if (d === '東向') return selected ? '#10b981' : '#34d399';
+      if (d === '西向') return selected ? '#a855f7' : '#c084fc';
+      return selected ? '#38bdf8' : '#cbd5e1';
+    }
+
+    function dirBadgeClass(dir) {
+      const d = normalizeDir(dir);
+      if (d === '南向') return 'bg-blue-500/25 border-blue-400/40 text-blue-200';
+      if (d === '北向') return 'bg-amber-500/25 border-amber-400/40 text-amber-200';
+      if (d === '東向') return 'bg-emerald-500/25 border-emerald-400/40 text-emerald-200';
+      if (d === '西向') return 'bg-purple-500/25 border-purple-400/40 text-purple-200';
+      return 'bg-slate-950/80 border-white/15 text-slate-200';
+    }
+
+    function parseMile(mileStr) {
+      const s = String(mileStr || '').trim().toUpperCase();
+      if (!s) return null;
+      // Matches "45K+240" or "45k+240"
+      const m1 = s.match(/(\d+(?:\.\d+)?)\s*K\s*\+\s*(\d+(?:\.\d+)?)/);
+      if (m1) return Number(m1[1]) + Number(m1[2]) / 1000;
+      // Matches "45.2K" or "45K"
+      const m2 = s.match(/(\d+(?:\.\d+)?)\s*K/);
+      if (m2) return Number(m2[1]);
+      // Fallback plain number
+      const m3 = s.match(/(\d+(?:\.\d+)?)/);
+      return m3 ? Number(m3[1]) : null;
+    }
+
+    function sortByDrivingOrder(list, dirContext) {
+      const normCtx = normalizeDir(dirContext);
+      const sorted = [...list].sort((a, b) => {
+        const roadCmp = a.road.localeCompare(b.road, 'zh-Hant');
+        if (roadCmp !== 0) return roadCmp;
+
+        const dirA = normalizeDir(a.direction);
+        const dirB = normalizeDir(b.direction);
+        // When showing ALL directions together, keep same road's directions grouped in DIR_ORDER
+        if (dirContext === 'ALL' && dirA !== dirB) {
+          const iA = DIR_ORDER.indexOf(dirA);
+          const iB = DIR_ORDER.indexOf(dirB);
+          return (iA === -1 ? 99 : iA) - (iB === -1 ? 99 : iB);
+        }
+
+        const effectiveDir = dirContext === 'ALL' ? dirA : normCtx;
+        // User-requested order: 北向 mileage ascending (low->high); 南向 mileage descending (high->low)
+        const desc = effectiveDir === '南向' || effectiveDir === '西向';
+
+        const mileA = parseMile(a.mile);
+        const mileB = parseMile(b.mile);
+        if (mileA !== null && mileB !== null && mileA !== mileB) {
+          return desc ? (mileB - mileA) : (mileA - mileB);
+        }
+
+        // Fallback to geo coordinates when mileage is missing
+        if (effectiveDir === '東向') return a.lng - b.lng;
+        if (effectiveDir === '西向') return b.lng - a.lng;
+        if (effectiveDir === '北向') return b.lat - a.lat;
+        return a.lat - b.lat;
+      });
+      return reverseOrder ? sorted.reverse() : sorted;
+    }
+
+    function evenSampleOrdered(sortedList, maxCount) {
+      if (sortedList.length <= maxCount) return sortedList;
+      if (maxCount <= 1) return [sortedList[0]];
+      const result = [];
+      const step = (sortedList.length - 1) / (maxCount - 1);
+      for (let i = 0; i < maxCount; i++) {
+        result.push(sortedList[Math.round(i * step)]);
+      }
+      return result;
+    }
+
+    function renderDirectionFilters() {
+      const bar = document.getElementById('directionFilterBar');
+      if (!bar) return;
+      const counts = {};
+      polygonHits.forEach(c => {
+        const d = normalizeDir(c.direction);
+        counts[d] = (counts[d] || 0) + 1;
+      });
+      const dirs = DIR_ORDER.filter(d => counts[d]);
+      // Add any non-standard directions
+      Object.keys(counts).forEach(d => {
+        if (!dirs.includes(d) && d !== '未知') dirs.push(d);
+      });
+
+      if (activeDirection !== 'ALL' && !counts[activeDirection]) {
+        activeDirection = 'ALL';
+      }
+
+      bar.innerHTML = '';
+      const makeBtn = (key, label, count, colorDot) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        const isActive = activeDirection === key;
+        btn.className = `px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap shrink-0 transition border inline-flex items-center gap-1 ${
+          isActive
+            ? 'pill-active'
+            : 'bg-slate-900/70 border-white/12 text-slate-200 hover:bg-slate-800'
+        }`;
+        const dotHtml = colorDot
+          ? `<span class="w-1.5 h-1.5 rounded-full" style="background:${colorDot}"></span>`
+          : '';
+        btn.innerHTML = `${dotHtml}<span>${escapeHtml(label)}</span><span class="${isActive ? 'text-blue-100' : 'text-slate-400'}">${count}</span>`;
+        btn.addEventListener('click', () => {
+          activeDirection = key;
+          updateFilteredSelection(false);
+        });
+        return btn;
+      };
+
+      bar.appendChild(makeBtn('ALL', '全部', polygonHits.length, ''));
+      dirs.forEach(d => {
+        bar.appendChild(makeBtn(d, `${dirArrow(d)}${d}`, counts[d], dirColorHex(d, true)));
+      });
+    }
+
+    let cardObserver = null;
+    let sentinelObserver = null;
+    let renderedCount = 0;
+    const RENDER_BATCH_SIZE = 20;
+    const hlsByCardId = new Map();
+    const unloadTimers = new Map();
+
+    function disconnectCardObserver() {
+      if (cardObserver) {
+        try { cardObserver.disconnect(); } catch (_) {}
+        cardObserver = null;
+      }
+      if (sentinelObserver) {
+        try { sentinelObserver.disconnect(); } catch (_) {}
+        sentinelObserver = null;
+      }
+      unloadTimers.forEach(t => clearTimeout(t));
+      unloadTimers.clear();
+      hlsByCardId.forEach(h => { try { h.destroy(); } catch (_) {} });
+      hlsByCardId.clear();
+    }
+
+    function updateFilteredSelection(showFeedback = false) {
+      renderDirectionFilters();
+      const dirHits = activeDirection === 'ALL'
+        ? polygonHits
+        : polygonHits.filter(c => normalizeDir(c.direction) === activeDirection);
+      const ordered = sortByDrivingOrder(dirHits, activeDirection);
+      totalInPolygon = ordered.length;
+      // Show ALL matching cameras in driving order (lazy-loaded on viewport entry)
+      selectedCameras = ordered;
+      refreshStamp = Date.now();
+      renderMarkers();
+      renderSnapshots();
+
+      const revLabel = document.getElementById('reverseOrderLabel');
+      if (revLabel) revLabel.textContent = reverseOrder ? '反向' : '順向';
+
+      if (showFeedback && polygonHits.length > 0) {
+        showToast(`已依順序顯示全部 ${selectedCameras.length} 支（滑動到畫面才載入）`);
+      }
+    }
+
+    function applySelectionFromPolygon(polyLatLngs, showFeedback = true) {
+      currentPolygonLatLngs = polyLatLngs;
+      polygonLayer.clearLayers();
+      const hasPoly = !!(polyLatLngs && polyLatLngs.length >= 3);
+
+      if (hasPoly) {
+        L.polygon(polyLatLngs, {
+          color: '#60a5fa',
+          weight: 2.5,
+          fillColor: '#3b82f6',
+          fillOpacity: 0.18,
+          dashArray: '6, 5'
+        }).addTo(polygonLayer);
+      }
+
+      const pool = getFilteredPool();
+      polygonHits = hasPoly ? pool.filter(c => pointInPolygon(c.lat, c.lng, polyLatLngs)) : pool;
+
+      document.getElementById('openSaveBtn').disabled = !(hasPoly && polygonHits.length > 0);
+      document.getElementById('clearSelectionBtn').classList.toggle('hidden', !hasPoly);
+      updateFilteredSelection(false);
+
+      if (hasPoly && showFeedback) {
+        if (polygonHits.length > 0) {
+          if (isDesktop()) desktopSheetOpen = true;
+          else mobileSheetExpanded = true;
+          applySheetLayout();
+        }
+        if (polygonHits.length === 0) {
+          showToast('圈選範圍內沒有攝影機，試著畫大一點');
+        } else {
+          showToast(`已抓出圈內全部 ${selectedCameras.length} 支（滑到畫面才載入）`);
+        }
+      }
+    }
+
+    function renderRoadFilters() {
+      const container = document.getElementById('roadFilters');
+      const roadCounts = {};
+      let nfbCount = 0;
+      let thbCount = 0;
+      allCameras.forEach(c => {
+        roadCounts[c.road] = (roadCounts[c.road] || 0) + 1;
+        if (c.source === '國道' || c.road.startsWith('國道')) nfbCount++;
+        else thbCount++;
+      });
+
+      const items = [{ key: 'ALL', label: '全部' }];
+      if (nfbCount > 0 && thbCount > 0) {
+        items.push({ key: 'SRC_NFB', label: `國道 ${nfbCount}` });
+        items.push({ key: 'SRC_THB', label: `省道/快速 ${thbCount}` });
+      }
+      // Show freeway roads first, then top provincial/expressway roads by count
+      const roadList = Object.keys(roadCounts).sort((a, b) => {
+        const aFw = a.startsWith('國道') ? 0 : 1;
+        const bFw = b.startsWith('國道') ? 0 : 1;
+        if (aFw !== bFw) return aFw - bFw;
+        return roadCounts[b] - roadCounts[a];
+      }).slice(0, 30);
+      roadList.forEach(r => items.push({ key: r, label: r }));
+
+      container.innerHTML = '';
+      items.forEach(item => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = item.label;
+        btn.className = `px-2.5 py-1 rounded-full text-xs whitespace-nowrap shrink-0 transition border ${
+          activeRoad === item.key
+            ? 'pill-active'
+            : 'glass-soft text-slate-200 hover:bg-slate-700/80'
+        }`;
+        btn.addEventListener('click', () => {
+          activeRoad = item.key;
+          activeSection = 'ALL';
+          activeDirection = 'ALL';
+          const isSpecificRoad = item.key !== 'ALL' && item.key !== 'SRC_NFB' && item.key !== 'SRC_THB';
+          if (isSpecificRoad) {
+            currentPolygonLatLngs = null;
+            polygonLayer.clearLayers();
+          }
+          renderRoadFilters();
+          renderSectionFilter();
+          applySelectionFromPolygon(currentPolygonLatLngs, false);
+          if (isSpecificRoad) {
+            const roadCams = allCameras.filter(c => c.road === item.key);
+            if (roadCams.length > 0) {
+              const bounds = L.latLngBounds(roadCams.slice(0, 400).map(c => [c.lat, c.lng]));
+              if (bounds.isValid()) map.fitBounds(bounds, { padding: [45, 45], maxZoom: 13 });
+              if (isDesktop()) desktopSheetOpen = true;
+              else mobileSheetExpanded = true;
+              applySheetLayout();
+              showToast(`已篩選 ${item.key}（共 ${roadCams.length} 支）`);
+            }
+          }
+        });
+        container.appendChild(btn);
+      });
+    }
+
+    function renderMarkers() {
+      markersLayer.clearLayers();
+      const selectedIds = new Set(selectedCameras.map(c => c.id));
+      const pool = getFilteredPool();
+      const bounds = map.getBounds().pad(0.25);
+
+      // Only draw markers inside the viewport; when dense, sample EVENLY across all roads
+      // (never .slice(0, N), which would show only 國道1號 since it comes first in CCTV.xml!)
+      const visible = pool.filter(c => bounds.contains([c.lat, c.lng]));
+      const MAX_MARKERS = 550;
+      let toDraw = visible;
+      if (visible.length > MAX_MARKERS) {
+        const picked = [];
+        const step = visible.length / MAX_MARKERS;
+        for (let i = 0; i < MAX_MARKERS; i++) {
+          picked.push(visible[Math.floor(i * step)]);
+        }
+        toDraw = picked;
+      }
+
+      toDraw.forEach(cam => {
+        const isSelected = selectedIds.has(cam.id);
+        const dirColor = dirColorHex(cam.direction, isSelected);
+        const marker = L.circleMarker([cam.lat, cam.lng], {
+          radius: isSelected ? 7.5 : 5,
+          fillColor: dirColor,
+          color: isSelected ? '#ffffff' : '#0f172a',
+          weight: isSelected ? 2 : 1,
+          fillOpacity: isSelected ? 0.95 : 0.78
+        });
+
+        // Lazy popup creation on click avoids allocating hundreds of DOM/HTML strings on every pan
+        marker.on('click', () => {
+          marker.unbindPopup();
+          marker.bindPopup(`
+            <div class="text-xs space-y-1 min-w-[160px]">
+              <div class="font-semibold text-white">${escapeHtml(cam.road)} ${escapeHtml(cam.mile || '')}</div>
+              <div class="text-slate-200">${escapeHtml(cam.name)}</div>
+              <div class="text-slate-400">方向：${escapeHtml(dirArrow(cam.direction))} ${escapeHtml(normalizeDir(cam.direction))}</div>
+              <button type="button" data-zoom-id="${escapeHtml(cam.id)}"
+                class="mt-1.5 w-full px-2 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium">
+                放大查看
+              </button>
+            </div>
+          `).openPopup();
+        });
+        marker.on('popupopen', (e) => {
+          const btn = e.popup.getElement().querySelector('[data-zoom-id]');
+          if (btn) btn.addEventListener('click', () => openZoom(cam));
+        });
+        marker.addTo(markersLayer);
+      });
+
+      document.getElementById('camCountBadge').textContent = `${pool.length} 支`;
+    }
+
+    const BLANK_IMG = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+
+    function buildCardHtml(cam, idx) {
+      const cardUrl = cam.imageUrl || cam.url;
+      const hls = isHlsUrl(cardUrl);
+      const isStaticSnap = !!cam.imageUrl;
+      const normDir = normalizeDir(cam.direction);
+      const badgeCls = dirBadgeClass(normDir);
+      const isSix = layoutMode === 'six';
+      // Keep <img> visible (no opacity-0 waiting for onload!) so infinite MJPEG streams show the very first frame immediately
+      const mediaHtml = hls
+        ? `<video muted autoplay playsinline data-hls-url="${escapeHtml(cardUrl)}" data-card-key="${escapeHtml(cam.id)}" class="relative z-[1]"></video>`
+        : `<img decoding="async" data-src="${escapeHtml(withCacheBust(cardUrl))}" data-raw-url="${escapeHtml(withCacheBust(cardUrl))}" data-fallback-url="${escapeHtml(cam.imageUrl && cam.url !== cam.imageUrl ? withCacheBust(cam.url) : '')}" data-is-snapshot="${isStaticSnap ? '1' : '0'}" referrerpolicy="no-referrer" alt="${escapeHtml(cam.road + ' ' + cam.name)}" class="relative z-[1] bg-transparent" />`;
+      return `
+        <article class="cam-card rounded-xl bg-slate-950/85 border border-white/10 overflow-hidden flex flex-col" data-lazy-card="1" data-cam-id="${escapeHtml(cam.id)}">
+          <button type="button" data-card-id="${escapeHtml(cam.id)}" class="relative block w-full text-left bg-slate-900 overflow-hidden">
+            <div class="cam-placeholder absolute inset-0 z-0 bg-slate-900 flex flex-col items-center justify-center text-[10px] text-slate-400 gap-1">
+              <span>載入中…</span>
+            </div>
+            ${mediaHtml}
+            <div class="cam-fallback hidden absolute inset-0 z-[2] bg-slate-900/95 flex flex-col items-center justify-center text-[10px] text-slate-400 gap-1 p-1.5 text-center">
+              <span>無法載入</span>
+            </div>
+            <span class="absolute top-1 left-1 z-[3] max-w-[66%] truncate px-1.5 py-0.5 rounded bg-slate-950/85 border border-white/15 ${isSix ? 'text-[9px]' : 'text-[10px]'} font-semibold text-white">
+              #${idx + 1} <span class="text-blue-300 font-medium">${escapeHtml(cam.road)} ${escapeHtml(cam.mile || '')}</span>
+            </span>
+            <span class="absolute top-1 right-1 z-[3] px-1 py-0.5 rounded border ${isSix ? 'text-[9px]' : 'text-[10px]'} font-medium ${badgeCls}">
+              ${hls ? 'HLS ' : ''}${escapeHtml(dirArrow(normDir))}${isSix ? '' : escapeHtml(normDir === '未知' ? '' : normDir)}
+            </span>
+          </button>
+          <div class="${isSix ? 'px-2 py-1' : 'px-2.5 py-2'} flex items-center justify-between gap-1">
+            <p class="${isSix ? 'text-[10px]' : 'text-[11px]'} text-slate-200 truncate font-medium" title="${escapeHtml(cam.name)}">${escapeHtml(cam.name)}</p>
+            <button type="button" data-retry-id="${escapeHtml(cam.id)}" title="重拍"
+              class="${isSix ? 'w-5 h-5 text-[11px]' : 'w-7 h-7 text-xs'} rounded-md hover:bg-white/10 text-slate-300 shrink-0 flex items-center justify-center">↻</button>
+          </div>
+        </article>
+      `;
+    }
+
+    function renderSnapshots() {
+      const grid = document.getElementById('snapshotGrid');
+      const countPill = document.getElementById('selectedCountPill');
+      const fabCount = document.getElementById('fabCountBadge');
+      const refreshText = document.getElementById('lastRefreshText');
+      const notice = document.getElementById('samplingNotice');
+
+      countPill.textContent = `${selectedCameras.length} 支`;
+      fabCount.textContent = String(selectedCameras.length);
+      destroyCardHls();
+      disconnectCardObserver();
+      renderedCount = 0;
+
+      const nowStr = new Date(refreshStamp).toLocaleTimeString('zh-TW', { hour12: false });
+      refreshText.textContent = selectedCameras.length
+        ? `快拍 ${nowStr}・共 ${selectedCameras.length} 支（滑動載入）`
+        : '無符合條件的攝影機';
+
+      notice.classList.add('hidden');
+
+      if (!selectedCameras.length) {
+        grid.innerHTML = `
+          <div class="col-span-full flex flex-col items-center justify-center py-12 text-slate-300/80 text-xs gap-2 text-center">
+            <p>點右下角「圈選路段」在地圖上直接框一條路</p>
+          </div>
+        `;
+        return;
+      }
+
+      const gridCls = layoutMode === 'one'
+        ? 'p-3 grid-cols-1 gap-3'
+        : (layoutMode === 'two' ? 'p-2.5 grid-cols-2 gap-2.5' : 'p-2 grid-cols-2 gap-2');
+      grid.className = `flex-1 overflow-y-auto grid ${gridCls} scrollbar-thin content-start auto-rows-max`;
+      grid.innerHTML = '';
+
+      const loadCardMedia = (card) => {
+        const img = card.querySelector('img');
+        const ph = card.querySelector('.cam-placeholder');
+        const fb = card.querySelector('.cam-fallback');
+        if (img) {
+          if (img.dataset.loaded === '1') return;
+          img.dataset.loaded = '1';
+          img.dataset.fallbackTried = '';
+          img.dataset.proxyTried = '';
+          img.classList.remove('opacity-20');
+          if (fb) fb.classList.add('hidden');
+          if (ph) ph.classList.remove('hidden');
+          img.src = img.dataset.src;
+          return;
+        }
+        const video = card.querySelector('video[data-hls-url]');
+        if (video) {
+          const key = video.dataset.cardKey;
+          if (hlsByCardId.has(key)) return;
+          if (fb) fb.classList.add('hidden');
+          if (ph) ph.classList.add('hidden');
+          const hls = attachHls(video, video.dataset.hlsUrl, () => {
+            video.classList.add('opacity-20');
+            if (fb) fb.classList.remove('hidden');
+          });
+          if (hls) hlsByCardId.set(key, hls);
+        }
+      };
+
+      const unloadCardMedia = (card) => {
+        const video = card.querySelector('video[data-hls-url]');
+        if (video) {
+          const key = video.dataset.cardKey;
+          const hls = hlsByCardId.get(key);
+          if (hls) {
+            try { hls.destroy(); } catch (_) {}
+            hlsByCardId.delete(key);
+          }
+          try { video.pause(); video.removeAttribute('src'); video.load(); } catch (_) {}
+          return;
+        }
+        const img = card.querySelector('img');
+        if (img && img.dataset.isSnapshot !== '1' && img.dataset.loaded === '1') {
+          img.dataset.loaded = '0';
+          // Assigning a 1x1 blank GIF forces Chromium to abort the infinite MJPEG socket immediately
+          img.src = BLANK_IMG;
+          const ph = card.querySelector('.cam-placeholder');
+          if (ph) ph.classList.remove('hidden');
+        }
+      };
+
+      if ('IntersectionObserver' in window) {
+        cardObserver = new IntersectionObserver((entries) => {
+          entries.forEach(entry => {
+            const card = entry.target;
+            const key = card.dataset.camId || '';
+            if (entry.isIntersecting) {
+              // Cancel pending unload if user only scrolled a few pixels and came back
+              const pending = unloadTimers.get(key);
+              if (pending) {
+                clearTimeout(pending);
+                unloadTimers.delete(key);
+              }
+              loadCardMedia(card);
+            } else {
+              // Hysteresis: wait 1.5s offscreen before aborting live MJPEG/HLS stream
+              if (!unloadTimers.has(key)) {
+                const t = setTimeout(() => {
+                  unloadTimers.delete(key);
+                  unloadCardMedia(card);
+                }, 1500);
+                unloadTimers.set(key, t);
+              }
+            }
+          });
+        }, {
+          root: grid,
+          rootMargin: '40px 0px',
+          threshold: 0
+        });
+      }
+
+      const wireCard = (card) => {
+        const img = card.querySelector('img');
+        if (img) {
+          img.addEventListener('error', () => {
+            const cur = img.getAttribute('src') || '';
+            if (!cur || cur === BLANK_IMG) return;
+            if (img.dataset.fallbackUrl && !img.dataset.fallbackTried) {
+              img.dataset.fallbackTried = '1';
+              img.src = img.dataset.fallbackUrl;
+              return;
+            }
+            if (IS_APK && !img.dataset.proxyTried) {
+              img.dataset.proxyTried = '1';
+              img.src = proxyUrl(img.dataset.fallbackUrl || img.dataset.rawUrl || cur);
+              return;
+            }
+            img.classList.add('opacity-20');
+            const ph = card.querySelector('.cam-placeholder');
+            if (ph) ph.classList.add('hidden');
+            const fb = card.querySelector('.cam-fallback');
+            if (fb) fb.classList.remove('hidden');
+          });
+          img.addEventListener('load', () => {
+            const cur = img.getAttribute('src') || '';
+            if (!cur || cur === BLANK_IMG) return;
+            img.classList.remove('opacity-20');
+            const ph = card.querySelector('.cam-placeholder');
+            if (ph) ph.classList.add('hidden');
+            const fb = card.querySelector('.cam-fallback');
+            if (fb) fb.classList.add('hidden');
+          });
+        }
+        const cardBtn = card.querySelector('[data-card-id]');
+        if (cardBtn) {
+          cardBtn.addEventListener('click', () => {
+            const cam = selectedCameras.find(c => c.id === cardBtn.dataset.cardId);
+            if (cam) openZoom(cam);
+          });
+        }
+        const retryBtn = card.querySelector('[data-retry-id]');
+        if (retryBtn) {
+          retryBtn.addEventListener('click', () => {
+            const cam = selectedCameras.find(c => c.id === retryBtn.dataset.retryId);
+            if (!cam) return;
+            const fb = card.querySelector('.cam-fallback');
+            if (fb) fb.classList.add('hidden');
+            if (img) {
+              const target = cam.imageUrl || cam.url;
+              const fresh = `${target}${target.includes('?') ? '&' : '?'}_t=${Date.now()}`;
+              img.dataset.src = fresh;
+              img.dataset.rawUrl = fresh;
+              img.dataset.loaded = '1';
+              img.dataset.fallbackTried = '';
+              img.dataset.proxyTried = '';
+              img.classList.remove('opacity-20');
+              const ph = card.querySelector('.cam-placeholder');
+              if (ph) ph.classList.remove('hidden');
+              img.src = BLANK_IMG;
+              setTimeout(() => { img.src = fresh; }, 20);
+              return;
+            }
+            const video = card.querySelector('video');
+            if (video) {
+              video.classList.remove('opacity-20');
+              const hls = attachHls(video, cam.url, () => {
+                video.classList.add('opacity-20');
+                if (fb) fb.classList.remove('hidden');
+              });
+              if (hls) activeHlsInstances.push(hls);
+            }
+          });
+        }
+        if (cardObserver) cardObserver.observe(card);
+        else loadCardMedia(card);
+      };
+
+      const sentinel = document.createElement('div');
+      sentinel.id = 'scrollSentinel';
+      sentinel.className = 'col-span-full py-3 text-center text-[11px] text-slate-400';
+
+      const appendNextBatch = () => {
+        if (renderedCount >= selectedCameras.length) {
+          sentinel.remove();
+          return;
+        }
+        const slice = selectedCameras.slice(renderedCount, renderedCount + RENDER_BATCH_SIZE);
+        const startIdx = renderedCount;
+        renderedCount += slice.length;
+        const tpl = document.createElement('template');
+        tpl.innerHTML = slice.map((c, i) => buildCardHtml(c, startIdx + i)).join('');
+        const nodes = Array.from(tpl.content.children);
+        nodes.forEach(node => {
+          grid.insertBefore(node, sentinel.parentNode === grid ? sentinel : null);
+          wireCard(node);
+        });
+        if (renderedCount < selectedCameras.length) {
+          sentinel.textContent = `向下滑動載入更多（已顯示 ${renderedCount} / ${selectedCameras.length}）`;
+          if (!sentinel.parentNode) grid.appendChild(sentinel);
+        } else {
+          sentinel.remove();
+        }
+      };
+
+      grid.appendChild(sentinel);
+      appendNextBatch();
+
+      if ('IntersectionObserver' in window && renderedCount < selectedCameras.length) {
+        sentinelObserver = new IntersectionObserver((entries) => {
+          if (entries.some(e => e.isIntersecting)) {
+            appendNextBatch();
+          }
+        }, {
+          root: grid,
+          rootMargin: '400px 0px'
+        });
+        sentinelObserver.observe(sentinel);
+      }
+    }
+
+    function renderSavedZones() {
+      const bar = document.getElementById('savedZonesBar');
+      bar.innerHTML = '';
+      savedZones.forEach((zone, idx) => {
+        const wrap = document.createElement('div');
+        wrap.className = 'inline-flex items-center rounded-full border border-emerald-400/35 bg-emerald-500/20 backdrop-blur text-emerald-200 text-xs shrink-0 overflow-hidden';
+
+        const loadBtn = document.createElement('button');
+        loadBtn.type = 'button';
+        loadBtn.className = 'px-2.5 py-1 hover:bg-emerald-500/30 transition';
+        loadBtn.textContent = `★ ${zone.name}`;
+        loadBtn.addEventListener('click', () => {
+          applySelectionFromPolygon(zone.polygon, true);
+          map.fitBounds(zone.polygon, { padding: [40, 40] });
+        });
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'px-1.5 py-1 hover:bg-rose-500/40 hover:text-white transition';
+        delBtn.title = '刪除';
+        delBtn.textContent = '×';
+        delBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          savedZones.splice(idx, 1);
+          persistSavedZones();
+          renderSavedZones();
+          showToast('已刪除常用圈');
+        });
+
+        wrap.appendChild(loadBtn);
+        wrap.appendChild(delBtn);
+        bar.appendChild(wrap);
+      });
+    }
+
+    function setDrawMode(enabled) {
+      drawMode = enabled;
+      lassoCanvas.classList.toggle('active', enabled);
+      const btn = document.getElementById('toggleDrawBtn');
+      const label = document.getElementById('toggleDrawLabel');
+      const banner = document.getElementById('drawBanner');
+      if (enabled) {
+        btn.classList.remove('bg-blue-600', 'hover:bg-blue-500', 'border-blue-300/50');
+        btn.classList.add('bg-rose-600', 'hover:bg-rose-500', 'border-rose-300/50');
+        label.textContent = '取消圈選';
+        banner.classList.remove('hidden');
+      } else {
+        btn.classList.remove('bg-rose-600', 'hover:bg-rose-500', 'border-rose-300/50');
+        btn.classList.add('bg-blue-600', 'hover:bg-blue-500', 'border-blue-300/50');
+        label.textContent = '圈選路段';
+        banner.classList.add('hidden');
+      }
+    }
+
+    function getPointerPos(e) {
+      return { x: e.clientX, y: e.clientY };
+    }
+
+    function drawLassoStroke() {
+      ctx.clearRect(0, 0, lassoCanvas.width, lassoCanvas.height);
+      if (screenPoints.length < 2) return;
+      ctx.beginPath();
+      ctx.moveTo(screenPoints[0].x, screenPoints[0].y);
+      for (let i = 1; i < screenPoints.length; i++) {
+        ctx.lineTo(screenPoints[i].x, screenPoints[i].y);
+      }
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(59, 130, 246, 0.22)';
+      ctx.fill();
+      ctx.strokeStyle = '#93c5fd';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([7, 5]);
+      ctx.stroke();
+    }
+
+    lassoCanvas.addEventListener('pointerdown', (e) => {
+      if (!drawMode) return;
+      e.preventDefault();
+      isDrawing = true;
+      screenPoints = [getPointerPos(e)];
+      lassoCanvas.setPointerCapture(e.pointerId);
+      drawLassoStroke();
+    });
+
+    lassoCanvas.addEventListener('pointermove', (e) => {
+      if (!isDrawing) return;
+      e.preventDefault();
+      const pt = getPointerPos(e);
+      const last = screenPoints[screenPoints.length - 1];
+      if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) > 4) {
+        screenPoints.push(pt);
+        drawLassoStroke();
+      }
+    });
+
+    function finishLasso() {
+      if (!isDrawing) return;
+      isDrawing = false;
+      ctx.clearRect(0, 0, lassoCanvas.width, lassoCanvas.height);
+      if (screenPoints.length >= 3) {
+        const polyLatLngs = screenPoints.map(p => {
+          const ll = map.containerPointToLatLng(L.point(p.x, p.y));
+          return [ll.lat, ll.lng];
+        });
+        setDrawMode(false);
+        applySelectionFromPolygon(polyLatLngs, true);
+      }
+      screenPoints = [];
+    }
+
+    lassoCanvas.addEventListener('pointerup', finishLasso);
+    lassoCanvas.addEventListener('pointercancel', finishLasso);
+
+    function openZoom(cam) {
+      zoomCamera = cam;
+      destroyZoomHls();
+      document.getElementById('zoomTitle').textContent = `${cam.road} ${cam.mile || ''} — ${cam.name}`;
+      document.getElementById('zoomMeta').textContent = `方向：${cam.direction || '未知'} ｜ 座標：${cam.lat.toFixed(5)}, ${cam.lng.toFixed(5)}`;
+      document.getElementById('zoomExternalLink').href = cam.url;
+      const img = document.getElementById('zoomImg');
+      const video = document.getElementById('zoomVideo');
+      const fb = document.getElementById('zoomFallback');
+      fb.classList.add('hidden');
+
+      if (isHlsUrl(cam.url)) {
+        img.classList.add('hidden');
+        video.classList.remove('hidden', 'opacity-10');
+        zoomHlsInstance = attachHls(video, cam.url, () => {
+          video.classList.add('opacity-10');
+          fb.classList.remove('hidden');
+        });
+      } else {
+        video.classList.add('hidden');
+        img.classList.remove('hidden', 'opacity-10');
+        const fresh = `${cam.url}${cam.url.includes('?') ? '&' : '?'}_t=${Date.now()}`;
+        img.dataset.rawUrl = fresh;
+        img.dataset.proxyTried = '';
+        img.src = fresh;
+      }
+      document.getElementById('zoomModal').classList.remove('hidden');
+    }
+
+    document.getElementById('zoomImg').addEventListener('error', () => {
+      const img = document.getElementById('zoomImg');
+      if (IS_APK && !img.dataset.proxyTried) {
+        img.dataset.proxyTried = '1';
+        img.src = proxyUrl(img.dataset.rawUrl || img.src);
+        return;
+      }
+      img.classList.add('opacity-10');
+      document.getElementById('zoomFallback').classList.remove('hidden');
+    });
+    document.getElementById('zoomImg').addEventListener('load', () => {
+      document.getElementById('zoomImg').classList.remove('opacity-10');
+      document.getElementById('zoomFallback').classList.add('hidden');
+    });
+
+    function parseXmlCameras(xmlText, httpsOnly, defaultSource = '其他') {
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(xmlText, 'application/xml');
+      const nodes = Array.from(doc.getElementsByTagName('CCTV'));
+      const out = [];
+      nodes.forEach((node, idx) => {
+        const get = (tag) => {
+          const el = node.getElementsByTagName(tag)[0];
+          return el ? (el.textContent || '').trim() : '';
+        };
+        const lat = Number(get('PositionLat'));
+        const lng = Number(get('PositionLon'));
+        const url = get('VideoStreamURL');
+        const imageUrl = get('VideoImageURL');
+        const primaryUrl = url || imageUrl;
+        if (!Number.isFinite(lat) || !Number.isFinite(lng) || !primaryUrl) return;
+        if (httpsOnly && (!primaryUrl.startsWith('https://') || isHlsUrl(primaryUrl))) return;
+        const start = get('Start');
+        const end = get('End');
+        const desc = get('SurveillanceDescription') || (start || end ? `${start}${start && end ? ' → ' : ''}${end}` : '');
+        const dirMap = { N: '北向', S: '南向', E: '東向', W: '西向', O: '雙向' };
+        const rawDir = get('RoadDirection');
+        const roadName = get('RoadName') || get('SubAuthorityCode') || '其他道路';
+        out.push({
+          id: get('CCTVID') || `xml-${defaultSource}-${idx}`,
+          source: roadName.startsWith('國道') ? '國道' : defaultSource,
+          road: roadName,
+          mile: get('LocationMile'),
+          direction: dirMap[rawDir] || rawDir,
+          name: desc || get('CCTVID') || `鏡頭 ${idx + 1}`,
+          lat,
+          lng,
+          url: primaryUrl,
+          imageUrl: imageUrl || ''
+        });
+      });
+      return out;
+    }
+
+    function parseImportedJson(rawText, httpsOnly) {
+      const trimmed = rawText.trim();
+      if (trimmed.startsWith('<')) {
+        const xmlOut = parseXmlCameras(trimmed, httpsOnly);
+        if (!xmlOut.length) {
+          throw new Error('XML 解析後沒有符合條件的攝影機。');
+        }
+        return xmlOut;
+      }
+      const parsed = JSON.parse(trimmed);
+      const rows = Array.isArray(parsed)
+        ? parsed
+        : (parsed.CCTVs || parsed.data || parsed.records || []);
+      if (!Array.isArray(rows) || !rows.length) {
+        throw new Error('找不到攝影機陣列，請確認 JSON 格式。');
+      }
+
+      const out = [];
+      rows.forEach((r, idx) => {
+        const lat = Number(r.PositionLat ?? r.lat ?? r.latitude ?? r.Lat);
+        const lng = Number(r.PositionLon ?? r.lng ?? r.lon ?? r.longitude ?? r.Lon);
+        const url = String(r.VideoStreamURL ?? r.url ?? r.streamUrl ?? '').trim();
+        if (!Number.isFinite(lat) || !Number.isFinite(lng) || !url) return;
+        if (httpsOnly && (!url.startsWith('https://') || isHlsUrl(url))) return;
+
+        out.push({
+          id: String(r.CCTVID ?? r.id ?? `imp-${idx}`),
+          road: String(r.RoadName ?? r.road ?? r.SubAuthorityCode ?? '其他道路'),
+          mile: String(r.LocationMile ?? r.mile ?? ''),
+          direction: String(r.RoadDirection ?? r.direction ?? ''),
+          name: String((r.SurveillanceDescription ?? r.name ?? `${r.Start || ''} ${r.End || ''}`.trim()) || r.CCTVID || `鏡頭 ${idx + 1}`),
+          lat,
+          lng,
+          url
+        });
+      });
+
+      if (!out.length) {
+        throw new Error('過濾後沒有符合條件的攝影機（可嘗試取消勾選「只保留 https」）。');
+      }
+      return out;
+    }
+
+    async function fetchXmlSource(url, sourceLabel, httpsOnly) {
+      const res = await fetch(IS_APK ? proxyUrl(url) : url);
+      if (!res.ok) throw new Error(`${sourceLabel} HTTP ${res.status}`);
+      const xmlText = await res.text();
+      return parseXmlCameras(xmlText, httpsOnly, sourceLabel);
+    }
+
+    async function loadFreewayCameras(silent = false) {
+      try {
+        if (!silent) showToast('正在載入全台國道 + 省道 CCTV…');
+        const httpsOnly = document.getElementById('httpsOnlyToggle').checked;
+        const [nfbRes, thbRes] = await Promise.allSettled([
+          fetchXmlSource(FREEWAY_CCTV_XML_URL, '國道', httpsOnly),
+          fetchXmlSource(THB_CCTV_XML_URL, '省道', httpsOnly)
+        ]);
+        const merged = [];
+        const seen = new Set();
+        let nfbCount = 0;
+        let thbCount = 0;
+        if (nfbRes.status === 'fulfilled') {
+          nfbRes.value.forEach(c => {
+            if (!seen.has(c.id)) { seen.add(c.id); merged.push(c); nfbCount++; }
+          });
+        }
+        if (thbRes.status === 'fulfilled') {
+          thbRes.value.forEach(c => {
+            if (!seen.has(c.id)) { seen.add(c.id); merged.push(c); thbCount++; }
+          });
+        }
+        if (!merged.length) throw new Error('所有資料來源皆無法連線');
+        allCameras = merged;
+        try {
+          localStorage.setItem(CACHE_KEY_FREEWAY, JSON.stringify({ ts: Date.now(), cameras: merged }));
+        } catch (_) {}
+        activeRoad = 'ALL';
+        activeSection = 'ALL';
+        activeDirection = 'ALL';
+        currentPolygonLatLngs = null;
+        polygonLayer.clearLayers();
+        renderRoadFilters();
+        renderSectionFilter();
+        applySelectionFromPolygon(null, false);
+        showToast(`已載入全台 ${merged.length} 支（國道 ${nfbCount} + 省道 ${thbCount}）`);
+      } catch (err) {
+        if (!silent) showToast(`載入失敗：${err.message || '網路異常'}`);
+      }
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;')
+        .replaceAll("'", '&#39;');
+    }
+
+    // Event bindings
+    document.getElementById('toggleDrawBtn').addEventListener('click', () => setDrawMode(!drawMode));
+    document.getElementById('toggleSheetBtn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (isDesktop()) desktopSheetOpen = !desktopSheetOpen;
+      else mobileSheetExpanded = !mobileSheetExpanded;
+      applySheetLayout();
+    });
+    document.getElementById('sheetHeader').addEventListener('click', (e) => {
+      if (isDesktop()) return;
+      if (e.target.closest('button')) return;
+      mobileSheetExpanded = !mobileSheetExpanded;
+      applySheetLayout();
+    });
+    reopenSheetBtn.addEventListener('click', () => {
+      desktopSheetOpen = true;
+      applySheetLayout();
+    });
+
+    // sampleLimit removed in v1.4.0 (all cameras shown, viewport lazy-loaded)
+    document.getElementById('sectionFilterSelect').addEventListener('change', (e) => {
+      activeSection = e.target.value;
+      applySelectionFromPolygon(null, false);
+      const hits = getFilteredPool();
+      if (hits.length > 0) {
+        const bounds = L.latLngBounds(hits.map(c => [c.lat, c.lng]));
+        if (bounds.isValid()) map.fitBounds(bounds, { padding: [60, 60], maxZoom: 14 });
+        showToast(activeSection === 'ALL' ? `顯示 ${activeRoad} 全部路段` : `已篩選「${activeSection}」（${hits.length} 支）`);
+      }
+    });
+    document.getElementById('layoutToggleBtn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      const order = ['six', 'two', 'one'];
+      const labels = { six: '6格', two: '2欄', one: '1欄' };
+      layoutMode = order[(order.indexOf(layoutMode) + 1) % order.length];
+      document.getElementById('layoutToggleLabel').textContent = labels[layoutMode];
+      renderSnapshots();
+    });
+    document.getElementById('reverseOrderBtn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      reverseOrder = !reverseOrder;
+      updateFilteredSelection(false);
+      showToast(reverseOrder ? '已切換為反向排序' : '已切換為行駛順向排序');
+    });
+    document.getElementById('clearSelectionBtn').addEventListener('click', () => {
+      currentPolygonLatLngs = null;
+      polygonLayer.clearLayers();
+      document.getElementById('openSaveBtn').disabled = true;
+      document.getElementById('clearSelectionBtn').classList.add('hidden');
+      applySelectionFromPolygon(null, false);
+      showToast('已清除圈選範圍');
+    });
+
+    document.querySelectorAll('.preset-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const p = PRESETS[btn.dataset.preset];
+        if (p) map.setView(p.center, p.zoom, { animate: true });
+      });
+    });
+
+    document.getElementById('refreshAllBtn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      refreshStamp = Date.now();
+      renderSnapshots();
+      showToast('已重新抓拍目前選取的鏡頭');
+    });
+
+    document.getElementById('autoRefreshSelect').addEventListener('change', (e) => {
+      if (autoRefreshTimer) {
+        clearInterval(autoRefreshTimer);
+        autoRefreshTimer = null;
+      }
+      const sec = Number(e.target.value);
+      if (sec > 0) {
+        autoRefreshTimer = setInterval(() => {
+          refreshStamp = Date.now();
+          renderSnapshots();
+        }, sec * 1000);
+        showToast(`已開啟每 ${sec} 秒自動重拍`);
+      }
+    });
+
+    // Modals
+    document.getElementById('openImportBtn').addEventListener('click', () => {
+      document.getElementById('importError').classList.add('hidden');
+      document.getElementById('importModal').classList.remove('hidden');
+    });
+    document.getElementById('closeImportBtn').addEventListener('click', () => document.getElementById('importModal').classList.add('hidden'));
+    document.getElementById('importFileInput').addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => { document.getElementById('importTextarea').value = String(reader.result || ''); };
+      reader.readAsText(file, 'utf-8');
+    });
+    document.getElementById('confirmImportBtn').addEventListener('click', () => {
+      const errEl = document.getElementById('importError');
+      errEl.classList.add('hidden');
+      try {
+        const raw = document.getElementById('importTextarea').value.trim();
+        if (!raw) throw new Error('請先選擇 JSON 檔案或貼上內容。');
+        const httpsOnly = document.getElementById('httpsOnlyToggle').checked;
+        allCameras = parseImportedJson(raw, httpsOnly);
+        activeRoad = 'ALL';
+        currentPolygonLatLngs = null;
+        polygonLayer.clearLayers();
+        renderRoadFilters();
+        applySelectionFromPolygon(null, false);
+        const bounds = L.latLngBounds(allCameras.slice(0, 300).map(c => [c.lat, c.lng]));
+        if (bounds.isValid()) map.fitBounds(bounds, { padding: [40, 40] });
+        document.getElementById('importModal').classList.add('hidden');
+        showToast(`成功匯入 ${allCameras.length} 支可用攝影機`);
+      } catch (err) {
+        errEl.textContent = err.message || 'JSON 格式錯誤';
+        errEl.classList.remove('hidden');
+      }
+    });
+    document.getElementById('resetDemoBtn').addEventListener('click', () => {
+      allCameras = [...DEMO_CAMERAS];
+      activeRoad = 'ALL';
+      currentPolygonLatLngs = null;
+      polygonLayer.clearLayers();
+      renderRoadFilters();
+      applySelectionFromPolygon(null, false);
+      map.setView(PRESETS.north.center, PRESETS.north.zoom);
+      document.getElementById('importModal').classList.add('hidden');
+      showToast('已還原內建 6 支示範鏡頭');
+    });
+
+    document.getElementById('openSaveBtn').addEventListener('click', () => {
+      if (!currentPolygonLatLngs || currentPolygonLatLngs.length < 3) return;
+      document.getElementById('saveZoneName').value = '';
+      document.getElementById('saveModal').classList.remove('hidden');
+    });
+    document.getElementById('closeSaveBtn').addEventListener('click', () => document.getElementById('saveModal').classList.add('hidden'));
+    document.getElementById('cancelSaveBtn').addEventListener('click', () => document.getElementById('saveModal').classList.add('hidden'));
+    document.getElementById('confirmSaveBtn').addEventListener('click', () => {
+      const name = document.getElementById('saveZoneName').value.trim();
+      if (!name || !currentPolygonLatLngs) return;
+      savedZones.push({ name, polygon: currentPolygonLatLngs });
+      persistSavedZones();
+      renderSavedZones();
+      document.getElementById('saveModal').classList.add('hidden');
+      showToast(`已儲存常用圈「${name}」`);
+    });
+
+    document.getElementById('loadFreewayBtn').addEventListener('click', () => loadFreewayCameras(false));
+
+    document.getElementById('closeZoomBtn').addEventListener('click', () => {
+      destroyZoomHls();
+      document.getElementById('zoomModal').classList.add('hidden');
+    });
+    document.getElementById('zoomRefreshBtn').addEventListener('click', () => {
+      if (!zoomCamera) return;
+      openZoom(zoomCamera);
+    });
+
+    window.__handleAndroidBack = function() {
+      const zoomModal = document.getElementById('zoomModal');
+      if (!zoomModal.classList.contains('hidden')) {
+        destroyZoomHls();
+        zoomModal.classList.add('hidden');
+        return true;
+      }
+      const importModal = document.getElementById('importModal');
+      if (!importModal.classList.contains('hidden')) {
+        importModal.classList.add('hidden');
+        return true;
+      }
+      const saveModal = document.getElementById('saveModal');
+      if (!saveModal.classList.contains('hidden')) {
+        saveModal.classList.add('hidden');
+        return true;
+      }
+      if (drawMode) {
+        setDrawMode(false);
+        return true;
+      }
+      if (!isDesktop() && mobileSheetExpanded) {
+        mobileSheetExpanded = false;
+        applySheetLayout();
+        return true;
+      }
+      return false;
+    };
+
+    // Init
+    let cacheAgeMs = Infinity;
+    try {
+      const cached = JSON.parse(localStorage.getItem(CACHE_KEY_FREEWAY) || 'null');
+      if (cached && Array.isArray(cached.cameras) && cached.cameras.length > 0) {
+        allCameras = cached.cameras;
+        cacheAgeMs = Date.now() - (Number(cached.ts) || 0);
+      }
+    } catch (_) {}
+    renderRoadFilters();
+    renderSavedZones();
+    applySelectionFromPolygon(null, false);
+    lucide.createIcons();
+
+    let moveEndTimer = null;
+    map.on('moveend', () => {
+      clearTimeout(moveEndTimer);
+      moveEndTimer = setTimeout(() => {
+        renderMarkers();
+        if (cmsEnabled) renderCmsMarkers();
+      }, 220);
+    });
+
+    function haversineKm(lat1, lng1, lat2, lng2) {
+      const toRad = d => (d * Math.PI) / 180;
+      const R = 6371;
+      const dLat = toRad(lat2 - lat1);
+      const dLng = toRad(lng2 - lng1);
+      const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function selectNearbyCameras(lat, lng, radiusKm, titleLabel) {
+      const hits = allCameras
+        .map(c => ({ cam: c, dist: haversineKm(lat, lng, c.lat, c.lng) }))
+        .filter(x => x.dist <= radiusKm)
+        .sort((a, b) => a.dist - b.dist)
+        .map(x => x.cam);
+
+      currentPolygonLatLngs = null;
+      polygonLayer.clearLayers();
+      L.circle([lat, lng], {
+        radius: radiusKm * 1000,
+        color: '#22d3ee',
+        weight: 2,
+        fillColor: '#06b6d4',
+        fillOpacity: 0.12,
+        dashArray: '5, 5'
+      }).addTo(polygonLayer);
+
+      polygonHits = hits;
+      activeDirection = 'ALL';
+      updateFilteredSelection(false);
+      if (hits.length > 0) {
+        if (isDesktop()) desktopSheetOpen = true;
+        else mobileSheetExpanded = true;
+        applySheetLayout();
+        showToast(`${titleLabel}：找到 ${hits.length} 支（${radiusKm}km 內）`);
+      } else {
+        showToast(`${titleLabel} ${radiusKm}km 內沒有鏡頭`);
+      }
+    }
+
+    function cmsSeverity(text) {
+      const t = String(text || '');
+      if (/事故|散落物|封閉|故障|火燒|逆向|危險|堵塞|回堵|壅塞|車多|塞/.test(t)) return 'danger';
+      if (/施工|注意|管制|路肩|慢行|雨|霧|強風|落石|積水/.test(t)) return 'warn';
+      return 'info';
+    }
+
+    function renderCmsMarkers() {
+      cmsLayer.clearLayers();
+      if (!cmsEnabled || !cmsItems.length) return;
+      const bounds = map.getBounds().pad(0.25);
+      const visible = cmsItems
+        .filter(it => bounds.contains([it.lat, it.lng]))
+        .sort((a, b) => (a.severity === 'danger' ? 0 : a.severity === 'warn' ? 1 : 2) - (b.severity === 'danger' ? 0 : b.severity === 'warn' ? 1 : 2))
+        .slice(0, 120);
+
+      visible.forEach(item => {
+        const bg = item.severity === 'danger' ? '#ef4444' : item.severity === 'warn' ? '#f59e0b' : '#38bdf8';
+        // Canvas circleMarker instead of DOM divIcon to keep map panning smooth
+        const marker = L.circleMarker([item.lat, item.lng], {
+          radius: item.severity === 'danger' ? 8 : 6.5,
+          fillColor: bg,
+          color: '#0b1120',
+          weight: 2,
+          fillOpacity: 0.95
+        });
+        marker.on('click', () => {
+          marker.unbindPopup();
+          marker.bindPopup(`
+            <div class="text-xs space-y-1.5 min-w-[190px]">
+              <div class="font-semibold text-white">${escapeHtml(item.road)} ${escapeHtml(item.mile || '')} · ${escapeHtml(item.direction || '')}</div>
+              <div class="px-2 py-1.5 rounded-lg bg-slate-950/90 border border-white/10 text-amber-200 font-medium leading-relaxed">${escapeHtml(item.text)}</div>
+              <div class="text-[10px] text-slate-400">CMS 看板：${escapeHtml(item.id)}</div>
+              <button type="button" data-cms-near="${item.lat},${item.lng}"
+                class="w-full px-2 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-medium">
+                看附近 5km 鏡頭
+              </button>
+            </div>
+          `).openPopup();
+        });
+        marker.on('popupopen', (e) => {
+          const btn = e.popup.getElement().querySelector('[data-cms-near]');
+          if (btn) btn.addEventListener('click', () => {
+            map.closePopup();
+            selectNearbyCameras(item.lat, item.lng, 5, `${item.road} ${item.mile || ''}`);
+          });
+        });
+        marker.addTo(cmsLayer);
+      });
+    }
+
+    async function loadCmsData() {
+      showToast('正在載入國道 CMS 看板與即時事件…');
+      try {
+        const [staticRes, liveRes] = await Promise.all([
+          fetch(IS_APK ? proxyUrl(CMS_STATIC_XML_URL) : CMS_STATIC_XML_URL),
+          fetch(IS_APK ? proxyUrl(CMS_LIVE_XML_URL) : CMS_LIVE_XML_URL)
+        ]);
+        if (!staticRes.ok || !liveRes.ok) throw new Error('資料源回應異常');
+        const [staticXml, liveXml] = await Promise.all([staticRes.text(), liveRes.text()]);
+        const parser = new DOMParser();
+
+        const metaMap = new Map();
+        const sDoc = parser.parseFromString(staticXml, 'application/xml');
+        const dirMap = { N: '北向', S: '南向', E: '東向', W: '西向', O: '雙向' };
+        Array.from(sDoc.getElementsByTagName('CMS')).forEach(node => {
+          const get = t => (node.getElementsByTagName(t)[0]?.textContent || '').trim();
+          const id = get('CMSID');
+          const lat = Number(get('PositionLat'));
+          const lng = Number(get('PositionLon'));
+          if (!id || !Number.isFinite(lat) || !Number.isFinite(lng)) return;
+          metaMap.set(id, {
+            id,
+            lat,
+            lng,
+            road: get('RoadName') || '國道',
+            mile: get('LocationMile'),
+            direction: dirMap[get('RoadDirection')] || get('RoadDirection')
+          });
+        });
+
+        const lDoc = parser.parseFromString(liveXml, 'application/xml');
+        const items = [];
+        Array.from(lDoc.getElementsByTagName('CMSLive')).forEach(node => {
+          const id = (node.getElementsByTagName('CMSID')[0]?.textContent || '').trim();
+          const meta = metaMap.get(id);
+          if (!meta) return;
+          const texts = Array.from(node.getElementsByTagName('Text'))
+            .map(el => (el.textContent || '').trim())
+            .filter(Boolean);
+          if (!texts.length) return;
+          const joined = texts.join(' / ');
+          items.push({ ...meta, text: joined, severity: cmsSeverity(joined) });
+        });
+
+        cmsItems = items;
+        const dangerCount = items.filter(x => x.severity === 'danger').length;
+        renderCmsMarkers();
+        showToast(`已載入 ${items.length} 面看板（警示 ${dangerCount} 面）`);
+      } catch (err) {
+        showToast(`看板載入失敗：${err.message || '網路異常'}`);
+        cmsEnabled = false;
+        document.getElementById('toggleCmsBtn').classList.remove('bg-amber-500/30', 'text-amber-100');
+      }
+    }
+
+    document.getElementById('toggleCmsBtn').addEventListener('click', () => {
+      cmsEnabled = !cmsEnabled;
+      const btn = document.getElementById('toggleCmsBtn');
+      btn.classList.toggle('bg-amber-500/30', cmsEnabled);
+      btn.classList.toggle('text-amber-100', cmsEnabled);
+      if (cmsEnabled) {
+        loadCmsData();
+      } else {
+        cmsLayer.clearLayers();
+        showToast('已隱藏看板 / 事件圖層');
+      }
+    });
+
+    async function toggleRainRadar() {
+      const btn = document.getElementById('toggleRadarBtn');
+      if (radarEnabled) {
+        radarEnabled = false;
+        if (radarTileLayer) { map.removeLayer(radarTileLayer); radarTileLayer = null; }
+        btn.classList.remove('bg-cyan-500/30', 'text-cyan-100');
+        showToast('已關閉即時降雨雷達');
+        return;
+      }
+      try {
+        showToast('正在載入 RainViewer 降雨雷達…');
+        const res = await fetch(IS_APK ? proxyUrl(RAINVIEWER_API_URL) : RAINVIEWER_API_URL);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const frames = data?.radar?.past || [];
+        if (!frames.length) throw new Error('目前無雷達圖資');
+        const latest = frames[frames.length - 1];
+        const tileUrl = `${data.host || 'https://tilecache.rainviewer.com'}${latest.path}/256/{z}/{x}/{y}/2/1_1.png`;
+        if (radarTileLayer) map.removeLayer(radarTileLayer);
+        radarTileLayer = L.tileLayer(tileUrl, {
+          opacity: 0.55,
+          zIndex: 250,
+          maxNativeZoom: 7,
+          maxZoom: 18,
+          attribution: 'RainViewer'
+        }).addTo(map);
+        radarEnabled = true;
+        btn.classList.add('bg-cyan-500/30', 'text-cyan-100');
+        const tsStr = new Date(latest.time * 1000).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false });
+        showToast(`已開啟降雨雷達（${tsStr}）`);
+      } catch (err) {
+        showToast(`雷達載入失敗：${err.message || '網路異常'}`);
+      }
+    }
+
+    document.getElementById('toggleRadarBtn').addEventListener('click', toggleRainRadar);
+
+    document.getElementById('locateBtn').addEventListener('click', () => {
+      if (IS_APK && typeof window.TrafficApkBridge.requestLocationPermission === 'function') {
+        const granted = window.TrafficApkBridge.requestLocationPermission();
+        if (!granted) {
+          showToast('請先允許定位權限後再點一次');
+          return;
+        }
+      }
+      if (!navigator.geolocation) {
+        showToast('此裝置不支援定位');
+        return;
+      }
+      showToast('正在取得目前位置…');
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const lat = pos.coords.latitude;
+          const lng = pos.coords.longitude;
+          userLocLayer.clearLayers();
+          L.circleMarker([lat, lng], {
+            radius: 9,
+            fillColor: '#06b6d4',
+            color: '#ffffff',
+            weight: 3,
+            fillOpacity: 1
+          }).addTo(userLocLayer);
+          map.setView([lat, lng], 13, { animate: true });
+          selectNearbyCameras(lat, lng, 5, '目前位置');
+        },
+        (err) => {
+          showToast(`定位失敗：${err.message || '請確認 GPS 已開啟'}`);
+        },
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
+      );
+    });
+
+    // Only auto-refresh from network if cache is missing or older than 6 hours,
+    // and delay slightly so the first frame paints cleanly without main-thread hitch.
+    if (IS_APK && cacheAgeMs > 6 * 60 * 60 * 1000) {
+      setTimeout(() => loadFreewayCameras(true), 1500);
+    }
+  </script>
+</body>
+</html>
